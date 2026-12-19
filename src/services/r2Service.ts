@@ -2,6 +2,9 @@ import { auth } from '../lib/firebase';
 
 const HR_FILES_API_PREFIX = '/api/hr-files';
 const ALLOWED_R2_PREFIX = 'hr/cvs/';
+const UPLOAD_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+const TOKEN_TIMEOUT_MS = 10_000;
 
 export interface R2UploadResult {
   r2Key: string;
@@ -40,7 +43,7 @@ export function buildCvR2Key(department: string, fileName: string): string {
 }
 
 /**
- * Encodes each segment of an R2 key safely for use inside `/api/hr-files/...`.
+ * Builds a relative API URL `/api/hr-files/hr/cvs/...` with safe segment encoding.
  * Throws if the key attempts to escape the `hr/cvs/` prefix.
  */
 export function buildR2ApiUrl(r2Key: string): string {
@@ -62,34 +65,95 @@ export function buildR2ApiUrl(r2Key: string): string {
   return `${HR_FILES_API_PREFIX}/${encodedPath}`;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      err => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function getFirebaseBearerToken(): Promise<string> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('يجب تسجيل الدخول بحساب Firebase أولاً للوصول إلى ملفات السير الذاتية.');
   }
-  return user.getIdToken();
+
+  try {
+    return await withTimeout(
+      user.getIdToken(false),
+      TOKEN_TIMEOUT_MS,
+      'انتهت مهلة الحصول على رمز المصادقة من Firebase (10 ثوانٍ).'
+    );
+  } catch (err) {
+    console.error('[R2Service] Failed to obtain Firebase ID token:', err);
+    throw err instanceof Error
+      ? err
+      : new Error('تعذر الحصول على رمز المصادقة من Firebase.');
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(timeoutMessage);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function parseErrorMessage(response: Response, fallbackAr: string): Promise<string> {
+  let rawText = '';
   try {
-    const text = await response.text();
-    if (text) {
+    rawText = await response.text();
+    if (rawText) {
       try {
-        const parsed = JSON.parse(text) as { error?: string };
-        if (parsed?.error) return parsed.error;
+        const parsed = JSON.parse(rawText) as { error?: string; message?: string };
+        if (parsed?.error) return `${parsed.error} (HTTP ${response.status})`;
+        if (parsed?.message) return `${parsed.message} (HTTP ${response.status})`;
       } catch {
-        // Non-JSON response (e.g. HTML error page from proxy or dev server)
+        // Non-JSON response (e.g. HTML error page or plain text from proxy/Worker)
       }
     }
   } catch {
-    // ignore read error
+    // ignore body read error
+  }
+
+  const plainSnippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+  if (plainSnippet) {
+    return `${fallbackAr} (HTTP ${response.status}: ${plainSnippet})`;
   }
   return `${fallbackAr} (HTTP ${response.status})`;
 }
 
 /**
  * Uploads a CV file (PDF, DOC, DOCX, image, TXT) directly to Cloudflare R2 via
- * `PUT /api/hr-files/hr/cvs/{department}/{fileName}` with Firebase Bearer auth.
+ * relative URL `PUT /api/hr-files/hr/cvs/{department}/{fileName}` with Firebase Bearer auth
+ * and a 30-second timeout.
  */
 export async function uploadCvToR2(params: {
   file: Blob;
@@ -105,80 +169,127 @@ export async function uploadCvToR2(params: {
     .split(';')[0]
     .trim();
 
-  const token = await getFirebaseBearerToken();
-
-  const response = await fetch(fileUrl, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': contentType,
-    },
-    body: params.file,
-  });
-
-  if (!response.ok) {
-    const errMsg = await parseErrorMessage(response, 'تعذر رفع ملف السيرة الذاتية إلى Cloudflare R2');
-    throw new Error(errMsg);
-  }
-
-  let data: {
-    key?: string;
-    size?: number;
-    etag?: string | null;
-    contentType?: string;
-  } = {};
   try {
-    data = (await response.json()) as typeof data;
-  } catch {
-    // Fallback to client values if server returned empty body
-  }
+    const token = await getFirebaseBearerToken();
 
-  return {
-    r2Key: data.key || r2Key,
-    fileUrl,
-    fileName: safeFileName,
-    fileType: data.contentType || contentType,
-    department: safeDepartment,
-    size: typeof data.size === 'number' ? data.size : params.file.size,
-    etag: data.etag ?? null,
-  };
+    const response = await fetchWithTimeout(
+      fileUrl,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': contentType,
+        },
+        body: params.file,
+      },
+      UPLOAD_TIMEOUT_MS,
+      'انتهت مهلة رفع الملف إلى Cloudflare R2 (30 ثانية). يرجى التحقق من الاتصال والمحاولة مجدداً.'
+    );
+
+    if (!response.ok) {
+      const errMsg = await parseErrorMessage(
+        response,
+        'تعذر رفع ملف السيرة الذاتية إلى Cloudflare R2'
+      );
+      console.error('[R2Service] Upload returned non-2xx status:', {
+        url: fileUrl,
+        status: response.status,
+        error: errMsg,
+      });
+      throw new Error(errMsg);
+    }
+
+    let data: {
+      key?: string;
+      size?: number;
+      etag?: string | null;
+      contentType?: string;
+    } = {};
+    try {
+      const responseText = await response.text();
+      if (responseText) {
+        data = JSON.parse(responseText) as typeof data;
+      }
+    } catch {
+      // Fallback to client values if server returned non-JSON or empty body on 2xx
+    }
+
+    return {
+      r2Key: data.key || r2Key,
+      fileUrl,
+      fileName: safeFileName,
+      fileType: data.contentType || contentType,
+      department: safeDepartment,
+      size: typeof data.size === 'number' ? data.size : params.file.size,
+      etag: data.etag ?? null,
+    };
+  } catch (err) {
+    console.error('[R2Service] Upload to Cloudflare R2 failed:', {
+      url: fileUrl,
+      fileName: safeFileName,
+      error: err,
+    });
+    throw err instanceof Error
+      ? err
+      : new Error('فشل رفع الملف إلى Cloudflare R2 بسبب خطأ غير متوقع.');
+  }
 }
 
 /**
- * Fetches a CV file from Cloudflare R2 via `GET /api/hr-files/{r2Key}` using
- * the signed-in user's Firebase Bearer token.
+ * Fetches a CV file from Cloudflare R2 via relative URL `GET /api/hr-files/{r2Key}` using
+ * the signed-in user's Firebase Bearer token and a 30-second timeout.
  */
 export async function fetchCvBlobFromR2(
   r2Key: string,
   fallbackMimeType?: string
 ): Promise<{ blob: Blob; mimeType: string }> {
   const url = buildR2ApiUrl(r2Key);
-  const token = await getFirebaseBearerToken();
+  try {
+    const token = await getFirebaseBearerToken();
 
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      REQUEST_TIMEOUT_MS,
+      'انتهت مهلة تحميل الملف من Cloudflare R2 (30 ثانية).'
+    );
 
-  if (!response.ok) {
-    const errMsg = await parseErrorMessage(response, 'تعذر تحميل ملف السيرة الذاتية من Cloudflare R2');
-    throw new Error(errMsg);
+    if (!response.ok) {
+      const errMsg = await parseErrorMessage(
+        response,
+        'تعذر تحميل ملف السيرة الذاتية من Cloudflare R2'
+      );
+      console.error('[R2Service] Fetch returned non-2xx status:', {
+        url,
+        status: response.status,
+        error: errMsg,
+      });
+      throw new Error(errMsg);
+    }
+
+    const rawBlob = await response.blob();
+    const headerMime = (response.headers.get('Content-Type') || '').split(';')[0].trim();
+    const resolvedMime =
+      (headerMime && headerMime !== 'application/octet-stream' ? headerMime : '') ||
+      rawBlob.type ||
+      fallbackMimeType ||
+      'application/pdf';
+
+    const blob =
+      rawBlob.type === resolvedMime ? rawBlob : new Blob([rawBlob], { type: resolvedMime });
+
+    return { blob, mimeType: resolvedMime };
+  } catch (err) {
+    console.error('[R2Service] Fetch from Cloudflare R2 failed:', { url, error: err });
+    throw err instanceof Error
+      ? err
+      : new Error('فشل تحميل الملف من Cloudflare R2.');
   }
-
-  const rawBlob = await response.blob();
-  const headerMime = (response.headers.get('Content-Type') || '').split(';')[0].trim();
-  const resolvedMime =
-    (headerMime && headerMime !== 'application/octet-stream' ? headerMime : '') ||
-    rawBlob.type ||
-    fallbackMimeType ||
-    'application/pdf';
-
-  const blob =
-    rawBlob.type === resolvedMime ? rawBlob : new Blob([rawBlob], { type: resolvedMime });
-
-  return { blob, mimeType: resolvedMime };
 }
 
 /**
@@ -203,22 +314,42 @@ export async function fetchCvBase64FromR2(
 }
 
 /**
- * Deletes a CV object from Cloudflare R2 via `DELETE /api/hr-files/{r2Key}`.
+ * Deletes a CV object from Cloudflare R2 via relative URL `DELETE /api/hr-files/{r2Key}`.
  * 404 responses are treated as success (already deleted).
  */
 export async function deleteCvFromR2(r2Key: string): Promise<void> {
   const url = buildR2ApiUrl(r2Key);
-  const token = await getFirebaseBearerToken();
+  try {
+    const token = await getFirebaseBearerToken();
 
-  const response = await fetch(url, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      REQUEST_TIMEOUT_MS,
+      'انتهت مهلة حذف الملف من Cloudflare R2 (30 ثانية).'
+    );
 
-  if (!response.ok && response.status !== 404) {
-    const errMsg = await parseErrorMessage(response, 'تعذر حذف ملف السيرة الذاتية من Cloudflare R2');
-    throw new Error(errMsg);
+    if (!response.ok && response.status !== 404) {
+      const errMsg = await parseErrorMessage(
+        response,
+        'تعذر حذف ملف السيرة الذاتية من Cloudflare R2'
+      );
+      console.error('[R2Service] Delete returned non-2xx status:', {
+        url,
+        status: response.status,
+        error: errMsg,
+      });
+      throw new Error(errMsg);
+    }
+  } catch (err) {
+    console.error('[R2Service] Delete from Cloudflare R2 failed:', { url, error: err });
+    throw err instanceof Error
+      ? err
+      : new Error('فشل حذف الملف من Cloudflare R2.');
   }
 }

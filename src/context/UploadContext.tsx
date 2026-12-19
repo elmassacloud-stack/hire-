@@ -73,6 +73,7 @@ interface UploadContextType {
   processQueueItem: (item: UploadQueueItem) => Promise<void>;
   startBatchProcessing: () => Promise<void>;
   retryFailedItems: () => Promise<void>;
+  retryCloudUpload: (candidateId: string) => void;
   removeFromQueue: (id: string) => Promise<void>;
   clearCompletedFromQueue: () => void;
   deleteAllPendingFromCloud: () => Promise<void>;
@@ -237,6 +238,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const savingLockRef = useRef<boolean>(false);
   const processingLockRef = useRef<boolean>(false);
   const pendingCloudSaveIdsRef = useRef<Set<string>>(new Set());
+  // Synchronous store for newly added items/files so drainCloudSaveQueue never waits on React 19 render batching
+  const pendingUploadItemsRef = useRef<Map<string, UploadQueueItem>>(new Map());
   const inFlightExtractIdsRef = useRef<Set<string>>(new Set());
   const dismissedCompletedIdsRef = useRef<Set<string>>(new Set());
   const lastUserUidRef = useRef<string | null>(null);
@@ -261,6 +264,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       savingLockRef.current = false;
       processingLockRef.current = false;
       pendingCloudSaveIdsRef.current.clear();
+      pendingUploadItemsRef.current.clear();
       inFlightExtractIdsRef.current.clear();
       dismissedCompletedIdsRef.current.clear();
     }
@@ -339,25 +343,82 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setIsSavingToCloud(true);
 
     const saveOne = async (candidateId: string) => {
-      const item = queueRef.current.find(q => q.candidateId === candidateId);
-      if (!item || !item.file || item.cloudStatus === 'saved') return;
+      const item =
+        pendingUploadItemsRef.current.get(candidateId) ||
+        queueRef.current.find(q => q.candidateId === candidateId);
+
+      if (!item) {
+        console.error('[UploadContext] Queued upload item not found for id:', candidateId);
+        return;
+      }
+      if (item.cloudStatus === 'saved') {
+        pendingUploadItemsRef.current.delete(candidateId);
+        return;
+      }
+      if (!item.file && !item.r2Key) {
+        const missingFileMsg = isAr
+          ? 'تعذر العثور على الملف المحلي لإتمام الرفع إلى Cloudflare R2.'
+          : 'Local file handle is missing for Cloudflare R2 upload.';
+        console.error('[UploadContext] Missing file handle for upload:', candidateId, item.fileName);
+        pendingUploadItemsRef.current.delete(candidateId);
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === candidateId
+              ? { ...q, cloudStatus: 'save_failed' as const, cloudErrorMessage: missingFileMsg }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      let uploadedR2Key = item.r2Key || null;
+      let uploadedFileUrl = item.fileUrl || null;
+      let uploadedFileType = item.fileType || item.mimeType;
+      let uploadedFileName = item.fileName;
+      let uploadedDepartment = item.department || item.targetCategory || selectedCategory || 'technical_office';
 
       try {
-        const departmentKey = item.targetCategory || selectedCategory || 'technical_office';
-        const uploadResult = await uploadCvToR2({
-          file: item.file,
-          fileName: item.fileName,
-          mimeType: item.mimeType,
-          department: departmentKey,
-        });
+        if (!uploadedR2Key && item.file) {
+          const uploadResult = await uploadCvToR2({
+            file: item.file,
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+            department: uploadedDepartment,
+          });
+          uploadedR2Key = uploadResult.r2Key;
+          uploadedFileUrl = uploadResult.fileUrl;
+          uploadedFileType = uploadResult.fileType;
+          uploadedFileName = uploadResult.fileName;
+          uploadedDepartment = uploadResult.department;
+
+          // Keep R2 metadata attached even if the subsequent Firestore write fails
+          pendingUploadItemsRef.current.set(candidateId, {
+            ...item,
+            r2Key: uploadedR2Key,
+            fileUrl: uploadedFileUrl,
+            fileType: uploadedFileType,
+            fileName: uploadedFileName,
+            department: uploadedDepartment,
+          });
+        }
+
+        if (!uploadedR2Key || !uploadedFileUrl) {
+          throw new Error(
+            isAr
+              ? 'لم يرجع خادم Cloudflare R2 مسار الملف بعد الرفع.'
+              : 'Cloudflare R2 did not return a file key after upload.'
+          );
+        }
 
         const pendingDoc = buildPendingCandidateDoc({
           candidateId: item.candidateId,
-          fileName: uploadResult.fileName,
-          fileType: uploadResult.fileType,
-          r2Key: uploadResult.r2Key,
-          fileUrl: uploadResult.fileUrl,
-          department: uploadResult.department,
+          fileName: uploadedFileName,
+          fileType: uploadedFileType,
+          r2Key: uploadedR2Key,
+          fileUrl: uploadedFileUrl,
+          department: uploadedDepartment,
           createdAt: item.createdAt,
           targetJobId: item.targetJobId,
           targetJobTitle: item.targetJobTitle,
@@ -367,6 +428,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
 
         const saved = await saveCandidate(pendingDoc, { silent: true });
+        pendingUploadItemsRef.current.delete(candidateId);
 
         setQueue(prev => {
           const next = prev.map(q =>
@@ -375,11 +437,11 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   ...q,
                   cloudStatus: 'saved' as const,
                   cloudErrorMessage: undefined,
-                  r2Key: uploadResult.r2Key,
-                  fileUrl: uploadResult.fileUrl,
-                  fileType: uploadResult.fileType,
-                  department: uploadResult.department,
-                  fileName: uploadResult.fileName,
+                  r2Key: uploadedR2Key,
+                  fileUrl: uploadedFileUrl,
+                  fileType: uploadedFileType,
+                  department: uploadedDepartment,
+                  fileName: uploadedFileName,
                   totalChunks: saved.totalChunks ?? 0,
                   createdAt: saved.createdAt || q.createdAt,
                 }
@@ -389,18 +451,24 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return next;
         });
       } catch (err: any) {
-        console.error(`Failed to upload ${item.fileName} to Cloudflare R2:`, err);
+        const errorText =
+          err?.message ||
+          (isAr
+            ? 'تعذر الرفع إلى Cloudflare R2 — يرجى إعادة المحاولة.'
+            : 'Cloudflare R2 upload failed — please retry.');
+        console.error(`[UploadContext] Failed to save ${item.fileName} to R2/Firestore:`, err);
         setQueue(prev => {
           const next = prev.map(q =>
             q.candidateId === candidateId
               ? {
                   ...q,
                   cloudStatus: 'save_failed' as const,
-                  cloudErrorMessage:
-                    err?.message ||
-                    (isAr
-                      ? 'تعذر الرفع إلى Cloudflare R2 — سيتم المحاولة مجدداً عند الاستخراج'
-                      : 'Cloudflare R2 upload failed — will retry during extraction'),
+                  cloudErrorMessage: errorText,
+                  r2Key: uploadedR2Key ?? q.r2Key,
+                  fileUrl: uploadedFileUrl ?? q.fileUrl,
+                  fileType: uploadedFileType ?? q.fileType,
+                  department: uploadedDepartment ?? q.department,
+                  fileName: uploadedFileName ?? q.fileName,
                 }
               : q
           );
@@ -502,6 +570,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
 
         newItems.push(item);
+        // Populate synchronous maps BEFORE triggering drainCloudSaveQueue (React 19 defers setQueue updaters)
+        pendingUploadItemsRef.current.set(candidateId, item);
         pendingCloudSaveIdsRef.current.add(candidateId);
       }
 
@@ -512,15 +582,38 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (newItems.length > 0) {
-        setQueue(prev => {
-          const next = [...newItems, ...prev];
-          queueRef.current = next;
-          return next;
-        });
+        const nextQueue = [...newItems, ...queueRef.current];
+        queueRef.current = nextQueue;
+        setQueue(nextQueue);
         void drainCloudSaveQueue();
       }
     },
     [drainCloudSaveQueue, getCurrentDefaultTarget, isAr]
+  );
+
+  const retryCloudUpload = useCallback(
+    (candidateId: string) => {
+      const target =
+        pendingUploadItemsRef.current.get(candidateId) ||
+        queueRef.current.find(q => q.candidateId === candidateId);
+      if (!target || target.cloudStatus === 'saved' || target.cloudStatus === 'saving') return;
+
+      const updated: UploadQueueItem = {
+        ...target,
+        cloudStatus: 'saving',
+        cloudErrorMessage: undefined,
+      };
+      pendingUploadItemsRef.current.set(candidateId, updated);
+      pendingCloudSaveIdsRef.current.add(candidateId);
+
+      setQueue(prev => {
+        const next = prev.map(q => (q.candidateId === candidateId ? updated : q));
+        queueRef.current = next;
+        return next;
+      });
+      void drainCloudSaveQueue();
+    },
+    [drainCloudSaveQueue]
   );
 
   const syncPendingTargetToFirestore = useCallback(
@@ -555,18 +648,19 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const applyCurrentTargetToAllPending = useCallback(async () => {
     const defaultTarget = getCurrentDefaultTarget();
     const affectedIds: string[] = [];
-
-    setQueue(prev => {
-      const next = prev.map(q => {
-        if (q.status === 'queued') {
-          affectedIds.push(q.candidateId);
-          return { ...q, ...defaultTarget, department: defaultTarget.targetCategory };
+    const nextQueue = queueRef.current.map(q => {
+      if (q.status === 'queued') {
+        affectedIds.push(q.candidateId);
+        const updated = { ...q, ...defaultTarget, department: defaultTarget.targetCategory };
+        if (pendingUploadItemsRef.current.has(q.candidateId)) {
+          pendingUploadItemsRef.current.set(q.candidateId, updated);
         }
-        return q;
-      });
-      queueRef.current = next;
-      return next;
+        return updated;
+      }
+      return q;
     });
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
 
     const pendingToUpdate = [...affectedIds];
     const worker = async () => {
@@ -996,6 +1090,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!target || target.status === 'processing') return;
 
       pendingCloudSaveIdsRef.current.delete(target.candidateId);
+      pendingUploadItemsRef.current.delete(target.candidateId);
 
       // Completed items stay safely in Candidate Database — only hide from visual queue
       if (target.status === 'completed') {
@@ -1039,7 +1134,10 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (processingLockRef.current) return;
 
     const pendingItems = queueRef.current.filter(item => item.status !== 'completed');
-    pendingItems.forEach(item => pendingCloudSaveIdsRef.current.delete(item.candidateId));
+    pendingItems.forEach(item => {
+      pendingCloudSaveIdsRef.current.delete(item.candidateId);
+      pendingUploadItemsRef.current.delete(item.candidateId);
+    });
 
     setQueue(prev => {
       const next = prev.filter(item => item.status === 'completed');
@@ -1112,6 +1210,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         processQueueItem,
         startBatchProcessing,
         retryFailedItems,
+        retryCloudUpload,
         removeFromQueue,
         clearCompletedFromQueue,
         deleteAllPendingFromCloud,

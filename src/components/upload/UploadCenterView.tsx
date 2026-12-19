@@ -101,6 +101,7 @@ export const UploadCenterView: React.FC = () => {
     updateItemTarget,
     processQueueItem,
     startBatchProcessing,
+    retryCloudUpload,
     removeFromQueue,
     clearCompletedFromQueue,
     deleteAllPendingFromCloud,
@@ -448,8 +449,9 @@ export const UploadCenterView: React.FC = () => {
                             {isAr ? 'محفوظ في Cloudflare R2' : 'Saved in Cloudflare R2'}
                           </span>
                         ) : (
-                          <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                            {isAr ? 'بانتظار الرفع إلى R2' : 'Pending R2 upload'}
+                          <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
+                            <AlertCircle className="w-3 h-3" />
+                            {isAr ? 'فشل الرفع إلى Cloudflare R2' : 'Cloudflare R2 upload failed'}
                           </span>
                         )}
                         {savedName && (
@@ -468,9 +470,21 @@ export const UploadCenterView: React.FC = () => {
                         </p>
                       )}
                       {!item.errorMessage && item.cloudErrorMessage && (
-                        <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 font-medium">
-                          {item.cloudErrorMessage}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
+                          <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                            خطأ الرفع: {item.cloudErrorMessage}
+                          </p>
+                          {item.cloudStatus === 'save_failed' && (
+                            <button
+                              type="button"
+                              onClick={() => retryCloudUpload(item.candidateId)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 px-2 py-0.5 rounded-md transition-colors"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              <span>{isAr ? 'إعادة الرفع إلى R2' : 'Retry R2 Upload'}</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
