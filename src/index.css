@@ -1,0 +1,104 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --almasa-canvas: #f4f6f9;
+  --almasa-surface: #ffffff;
+  --almasa-surface-alt: #f8fafc;
+  --almasa-border: #e2e8f0;
+  --almasa-border-strong: #cbd5e1;
+  --almasa-navy: #0f2942;
+  --almasa-navy-mid: #173b5e;
+  --almasa-sky: #0284c7;
+  --almasa-sky-soft: #8cccf0;
+  --almasa-text: #0f172a;
+  --almasa-text-muted: #475569;
+
+  font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color-scheme: light;
+}
+
+.dark {
+  --almasa-canvas: #090f1a;
+  --almasa-surface: #111b2e;
+  --almasa-surface-alt: #162238;
+  --almasa-border: #1e2e4a;
+  --almasa-border-strong: #2c4166;
+  --almasa-navy: #0b1526;
+  --almasa-navy-mid: #183657;
+  --almasa-sky: #38bdf8;
+  --almasa-sky-soft: #7dd3fc;
+  --almasa-text: #f1f5f9;
+  --almasa-text-muted: #94a3b8;
+
+  color-scheme: dark;
+}
+
+[dir="rtl"] {
+  font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+body {
+  background-color: var(--almasa-canvas);
+  color: var(--almasa-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-num {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Executive card primitives (dual-theme harmonized) */
+.almasa-card {
+  background-color: var(--almasa-surface);
+  border: 1px solid var(--almasa-border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px -4px rgba(15, 23, 42, 0.04);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 200ms ease, transform 200ms ease;
+}
+
+.dark .almasa-card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px -6px rgba(2, 6, 23, 0.55);
+}
+
+.almasa-card-hover:hover {
+  border-color: rgba(23, 59, 94, 0.32);
+  box-shadow: 0 10px 26px -10px rgba(15, 41, 66, 0.14), 0 2px 6px rgba(15, 41, 66, 0.05);
+}
+
+.dark .almasa-card-hover:hover {
+  border-color: rgba(56, 189, 248, 0.38);
+  box-shadow: 0 14px 32px -12px rgba(2, 6, 23, 0.8), 0 0 0 1px rgba(56, 189, 248, 0.12);
+}
+
+/* Clean, modern dual-theme scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #253654;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #385078;
+}

@@ -1,0 +1,8 @@
+{
+  "name": "ALMASA HIRING",
+  "description": "Intelligent recruitment and CV screening platform for ALMASA Contracting & Construction Company with AI data extraction, vacancy matching, candidate pipeline, and XLSX reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,266 @@
+{
+  "entities": {
+    "Candidate": {
+      "title": "Candidate",
+      "description": "Candidate CV profile and extracted recruitment data",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "candidateId": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 150 },
+        "currentLocation": { "type": "string", "maxLength": 150 },
+        "appliedJobId": { "type": "string", "maxLength": 128 },
+        "appliedJobTitle": { "type": "string", "maxLength": 150 },
+        "currentJobTitle": { "type": "string", "maxLength": 150 },
+        "category": { "type": "string", "maxLength": 50 },
+        "totalExperienceYears": { "type": "number" },
+        "relevantExperienceYears": { "type": "number" },
+        "currentCompany": { "type": "string", "maxLength": 150 },
+        "educationLevel": { "type": "string", "maxLength": 100 },
+        "university": { "type": "string", "maxLength": 150 },
+        "graduationYear": { "type": "string", "maxLength": 20 },
+        "graduationGrade": { "type": "string", "maxLength": 100 },
+        "constructionExperience": { "type": "string", "maxLength": 2000 },
+        "currentSalary": { "type": "string", "maxLength": 50 },
+        "expectedSalary": { "type": "string", "maxLength": 50 },
+        "noticePeriod": { "type": "string", "maxLength": 50 },
+        "cvStoragePath": { "type": "string", "maxLength": 500 },
+        "cvOriginalFileName": { "type": "string", "maxLength": 255 },
+        "cvMimeType": { "type": "string", "maxLength": 100 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "totalChunks": { "type": "number" },
+        "extractionStatus": { "type": "string", "maxLength": 50 },
+        "extractionConfidence": { "type": "number" },
+        "duplicateStatus": { "type": "string", "maxLength": 50 },
+        "recruitmentStatus": { "type": "string", "maxLength": 50 },
+        "hrNotes": { "type": "string", "maxLength": 4000 },
+        "assignedRecruiterId": { "type": "string", "maxLength": 128 },
+        "interviewDate": { "type": "string", "maxLength": 50 },
+        "interviewerName": { "type": "string", "maxLength": 150 },
+        "interviewFeedback": { "type": "string", "maxLength": 2000 },
+        "interviewerRating": { "type": "number" },
+        "interviewerRecommendation": {
+          "type": "string",
+          "maxLength": 50,
+          "enum": ["strongly_recommended", "recommended", "hold", "not_recommended"]
+        },
+        "interviewQuestionsGuide": {
+          "type": "object",
+          "description": "AI-generated and interviewer-curated CV-based interview questions guide"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["candidateId", "fullName", "recruitmentStatus", "createdAt", "updatedAt"]
+    },
+    "CandidateFileChunk": {
+      "title": "CandidateFileChunk",
+      "description": "Base64 file chunk for a candidate CV stored separately from candidate metadata to bypass Firestore 1MB limit",
+      "type": "object",
+      "properties": {
+        "candidateId": { "type": "string", "maxLength": 128 },
+        "index": { "type": "number" },
+        "data": { "type": "string", "maxLength": 700000 }
+      },
+      "required": ["candidateId", "index", "data"]
+    },
+    "JobVacancy": {
+      "title": "JobVacancy",
+      "description": "Job vacancy specification for construction engineering and operations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "maxLength": 150 },
+        "department": { "type": "string", "maxLength": 100 },
+        "jobDescription": { "type": "string", "maxLength": 5000 },
+        "minimumExperience": { "type": "number" },
+        "maximumExperience": { "type": "number" },
+        "jobLocation": { "type": "string", "maxLength": 100 },
+        "employmentType": { "type": "string", "maxLength": 50 },
+        "vacancyStatus": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["jobId", "jobTitle", "department", "vacancyStatus", "createdAt", "updatedAt"]
+    },
+    "CandidateMatch": {
+      "title": "CandidateMatch",
+      "description": "AI-generated job matching score and evaluation breakdown",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "matchId": { "type": "string", "maxLength": 128 },
+        "candidateId": { "type": "string", "maxLength": 128 },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "overallMatchScore": { "type": "number" },
+        "skillsMatch": { "type": "number" },
+        "experienceMatch": { "type": "number" },
+        "qualificationMatch": { "type": "number" },
+        "supportingEvidence": { "type": "string", "maxLength": 5000 },
+        "matchExplanation": { "type": "string", "maxLength": 5000 },
+        "modelVersion": { "type": "string", "maxLength": 50 },
+        "evaluatedAt": { "type": "string", "format": "date-time" },
+        "evaluatedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["matchId", "candidateId", "jobId", "overallMatchScore", "evaluatedAt"]
+    },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Admin-managed allowlist of authorized admin and staff emails permitted to sign in",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 150 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin", "recruiter", "hiring_manager", "viewer"] },
+        "department": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "maxLength": 150 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "lastLogin": { "type": "string", "format": "date-time", "maxLength": 50 }
+      },
+      "required": ["email", "displayName", "role", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "System user account with role-based access control",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin", "recruiter", "hiring_manager", "viewer"] },
+        "department": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "lastLogin": { "type": "string", "format": "date-time", "maxLength": 50 }
+      },
+      "required": ["uid", "email", "role", "active", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and action audit log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 150 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 50 },
+        "entityId": { "type": "string", "maxLength": 150 },
+        "timestamp": { "type": "string", "format": "date-time", "maxLength": 50 }
+      },
+      "required": ["eventId", "actorUid", "actorEmail", "action", "entityType", "entityId", "timestamp"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Registered company employee linked to fingerprint/HR code and monthly performance evaluations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeCode": { "type": "string", "maxLength": 64 },
+        "fullName": { "type": "string", "maxLength": 200 },
+        "fullNameArabic": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 50 },
+        "jobTitle": { "type": "string", "maxLength": 150 },
+        "projectSite": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 150 },
+        "hireDate": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["active", "on_leave", "suspended", "terminated"] },
+        "sourceCandidateId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "createdBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["employeeId", "employeeCode", "fullName", "department", "jobTitle", "hireDate", "status", "createdAt", "updatedAt"]
+    },
+    "DepartmentEvalTemplate": {
+      "title": "DepartmentEvalTemplate",
+      "description": "Custom evaluation criteria and percentage weights (summing to 100%) per department",
+      "type": "object",
+      "properties": {
+        "department": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["department", "criteria", "updatedAt", "updatedBy"]
+    },
+    "MonthlyEvaluation": {
+      "title": "MonthlyEvaluation",
+      "description": "Monthly employee performance record aggregating criteria scores merged from separate Excel sheets",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "evaluationId": { "type": "string", "maxLength": 160 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeCode": { "type": "string", "maxLength": 64 },
+        "employeeName": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 50 },
+        "month": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "totalScore": { "type": "number" },
+        "evaluatedWeightPercent": { "type": "number" },
+        "gradeAr": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["evaluationId", "employeeId", "employeeCode", "employeeName", "department", "month", "criteriaScores", "totalScore", "evaluatedWeightPercent", "gradeAr", "createdAt", "updatedAt", "updatedBy"]
+    }
+  },
+  "firestore": {
+    "/authorizedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Admin-managed email allowlist controlling who can log in and with what role"
+    },
+    "/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/Candidate" },
+      "description": "Lightweight candidate metadata without Base64 CV payloads"
+    },
+    "/candidateFiles/{chunkId}": {
+      "schema": { "$ref": "#/entities/CandidateFileChunk" },
+      "description": "Chunked Base64 CV file payloads (<=700,000 chars per doc, ID format: {candidateId}_chunk_{index})"
+    },
+    "/jobVacancies/{jobId}": {
+      "schema": { "$ref": "#/entities/JobVacancy" },
+      "description": "Job vacancies created by HR"
+    },
+    "/candidateMatches/{matchId}": {
+      "schema": { "$ref": "#/entities/CandidateMatch" },
+      "description": "AI evaluations matching candidates against job vacancies"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles and RBAC role assignments"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Audit trails for recruitment actions and exports"
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Active and historical employees linked to fingerprint codes for performance evaluations"
+    },
+    "/departmentEvalTemplates/{department}": {
+      "schema": { "$ref": "#/entities/DepartmentEvalTemplate" },
+      "description": "Per-department custom evaluation criteria and percentage weights"
+    },
+    "/monthlyEvaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/MonthlyEvaluation" },
+      "description": "Monthly employee evaluation records merged from separate Excel/CSV sheets"
+    }
+  }
+}

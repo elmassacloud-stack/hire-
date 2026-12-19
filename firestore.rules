@@ -1,0 +1,670 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------
+    // Reusable Security Primitives
+    // -------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5
+        && request.auth.token.email.size() <= 150
+        && request.auth.token.email_verified == true;
+    }
+
+    function currentUserEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 150
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'recruiter', 'hiring_manager', 'viewer'];
+    }
+
+    function isPrimaryAdmin() {
+      return isVerifiedEmail() && currentUserEmail() == 'elmassacloud@gmail.com';
+    }
+
+    function hasAuthorizedRecord() {
+      return isVerifiedEmail()
+        && exists(/databases/$(database)/documents/authorizedEmails/$(currentUserEmail()));
+    }
+
+    function authorizedRecord() {
+      return get(/databases/$(database)/documents/authorizedEmails/$(currentUserEmail())).data;
+    }
+
+    function isAuthorizedUser() {
+      return isPrimaryAdmin()
+        || (hasAuthorizedRecord() && authorizedRecord().active == true);
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin()
+        || (hasAuthorizedRecord()
+            && authorizedRecord().active == true
+            && authorizedRecord().role == 'admin');
+    }
+
+    function isRecruiter() {
+      return isAdmin()
+        || (hasAuthorizedRecord()
+            && authorizedRecord().active == true
+            && authorizedRecord().role == 'recruiter');
+    }
+
+    function isHiringManager() {
+      return isAdmin()
+        || (hasAuthorizedRecord()
+            && authorizedRecord().active == true
+            && authorizedRecord().role == 'hiring_manager');
+    }
+
+    // -------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------
+    function isValidAuthorizedEmail(data, emailKey) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'role', 'department', 'phone',
+          'active', 'addedBy', 'uid', 'createdAt', 'updatedAt', 'lastLogin'
+        ])
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 150
+        && data.email == emailKey
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 150
+        && isValidRole(data.role)
+        && data.active is bool
+        && data.addedBy is string
+        && data.addedBy.size() >= 1
+        && data.addedBy.size() <= 150
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && (!('department' in data) || (data.department is string && data.department.size() <= 100))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 50))
+        && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128))
+        && (!('lastLogin' in data) || data.lastLogin == null || (data.lastLogin is string && data.lastLogin.size() <= 50));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'active', 'createdAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'role', 'assignedJobIds',
+          'active', 'createdAt', 'department', 'phone', 'lastLogin'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() <= 128
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 150
+        && isValidRole(data.role)
+        && data.active is bool
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 100))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 50))
+        && (!('lastLogin' in data) || data.lastLogin == null || (data.lastLogin is string && data.lastLogin.size() <= 50))
+        && (!('assignedJobIds' in data) || (data.assignedJobIds is list && data.assignedJobIds.size() <= 50));
+    }
+
+    function isValidCandidate(data, candidateId) {
+      return data.keys().hasAll(['candidateId', 'fullName', 'recruitmentStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'candidateId', 'fullName', 'phone', 'email', 'currentLocation',
+          'appliedJobId', 'appliedJobTitle', 'currentJobTitle', 'category',
+          'totalExperienceYears', 'relevantExperienceYears', 'currentCompany', 'previousCompanies',
+          'educationLevel', 'university', 'graduationYear', 'graduationGrade',
+          'technicalSkills', 'softwareSkills', 'constructionExperience', 'projectExperience',
+          'certifications', 'languages', 'currentSalary', 'expectedSalary', 'noticePeriod',
+          'fullNameArabic', 'totalExperienceFormattedArabic', 'qualificationAndUniversityArabic',
+          'currentRoleAndCompanyArabic', 'coursesAndCertificationsArabic', 'careerHistoryWithPeriodsArabic',
+          'cvStoragePath', 'cvOriginalFileName', 'cvMimeType', 'fileName', 'mimeType', 'totalChunks',
+          'cvBase64Data', 'cvTextExcerpt',
+          'extractionStatus', 'extractionConfidence', 'extractionErrorMessage', 'missingFields',
+          'duplicateStatus', 'potentialDuplicateOf', 'recruitmentStatus', 'hrNotes',
+          'assignedRecruiterId', 'interviewDate', 'interviewerName', 'interviewFeedback',
+          'interviewerRating', 'interviewerRecommendation', 'interviewQuestionsGuide',
+          'createdAt', 'updatedAt', 'createdBy', 'isDemo'
+        ])
+        && data.candidateId is string
+        && data.candidateId == candidateId
+        && data.candidateId.size() <= 128
+        && data.fullName is string
+        && data.fullName.size() >= 1
+        && data.fullName.size() <= 200
+        && data.recruitmentStatus is string
+        && data.recruitmentStatus.size() <= 50
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && (!('fileName' in data) || data.fileName == null || (data.fileName is string && data.fileName.size() <= 255))
+        && (!('mimeType' in data) || data.mimeType == null || (data.mimeType is string && data.mimeType.size() <= 100))
+        && (!('totalChunks' in data) || (data.totalChunks is int && data.totalChunks >= 0 && data.totalChunks <= 100))
+        && (!('hrNotes' in data) || data.hrNotes == null || (data.hrNotes is string && data.hrNotes.size() <= 4000))
+        && (!('interviewDate' in data) || data.interviewDate == null || (data.interviewDate is string && data.interviewDate.size() <= 50))
+        && (!('interviewerName' in data) || data.interviewerName == null || (data.interviewerName is string && data.interviewerName.size() <= 150))
+        && (!('interviewFeedback' in data) || data.interviewFeedback == null || (data.interviewFeedback is string && data.interviewFeedback.size() <= 2000))
+        && (!('interviewerRating' in data) || data.interviewerRating == null || (data.interviewerRating is number && data.interviewerRating >= 0 && data.interviewerRating <= 100))
+        && (!('interviewerRecommendation' in data) || data.interviewerRecommendation == null || (data.interviewerRecommendation is string && data.interviewerRecommendation.size() <= 50 && data.interviewerRecommendation in ['strongly_recommended', 'recommended', 'hold', 'not_recommended']))
+        && (!('interviewQuestionsGuide' in data) || data.interviewQuestionsGuide == null || (data.interviewQuestionsGuide is map && data.interviewQuestionsGuide.questions is list && data.interviewQuestionsGuide.questions.size() <= 30))
+        && (!('technicalSkills' in data) || (data.technicalSkills is list && data.technicalSkills.size() <= 100))
+        && (!('softwareSkills' in data) || (data.softwareSkills is list && data.softwareSkills.size() <= 100))
+        && (!('certifications' in data) || (data.certifications is list && data.certifications.size() <= 100))
+        && (!('previousCompanies' in data) || (data.previousCompanies is list && data.previousCompanies.size() <= 50));
+    }
+
+    function isValidCandidateFileChunk(data, chunkId) {
+      return data.keys().hasAll(['candidateId', 'index', 'data'])
+        && data.keys().hasOnly(['candidateId', 'index', 'data'])
+        && data.candidateId is string
+        && isValidId(data.candidateId)
+        && data.index is int
+        && data.index >= 0
+        && data.index < 100
+        && data.data is string
+        && data.data.size() >= 1
+        && data.data.size() <= 700000
+        && chunkId == data.candidateId + '_chunk_' + string(data.index);
+    }
+
+    function isValidJobVacancy(data, jobId) {
+      return data.keys().hasAll(['jobId', 'jobTitle', 'department', 'vacancyStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'jobId', 'jobTitle', 'department', 'jobDescription',
+          'minimumExperience', 'maximumExperience', 'requiredQualifications',
+          'requiredSkills', 'preferredSkills', 'requiredCertifications',
+          'jobLocation', 'employmentType', 'vacancyStatus',
+          'createdAt', 'updatedAt', 'createdBy', 'isDemo'
+        ])
+        && data.jobId is string
+        && data.jobId == jobId
+        && data.jobId.size() <= 128
+        && data.jobTitle is string
+        && data.jobTitle.size() >= 1
+        && data.jobTitle.size() <= 150
+        && data.department is string
+        && data.department.size() <= 100
+        && data.vacancyStatus in ['active', 'paused', 'closed']
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && (!('jobDescription' in data) || (data.jobDescription is string && data.jobDescription.size() <= 5000));
+    }
+
+    function isValidCandidateMatch(data, matchId) {
+      return data.keys().hasAll(['matchId', 'candidateId', 'jobId', 'overallMatchScore', 'evaluatedAt'])
+        && data.keys().hasOnly([
+          'id', 'matchId', 'candidateId', 'candidateName', 'jobId', 'jobTitle',
+          'overallMatchScore', 'skillsMatch', 'experienceMatch', 'qualificationMatch',
+          'mandatoryRequirementsMet', 'mandatoryRequirementsNotes', 'missingRequirements',
+          'supportingEvidence', 'matchExplanation', 'suggestedInterviewQuestions',
+          'modelVersion', 'evaluatedAt', 'evaluatedBy'
+        ])
+        && data.matchId is string
+        && data.matchId == matchId
+        && data.matchId.size() <= 128
+        && data.candidateId is string
+        && data.candidateId.size() <= 128
+        && data.jobId is string
+        && data.jobId.size() <= 128
+        && data.overallMatchScore is number
+        && data.overallMatchScore >= 0
+        && data.overallMatchScore <= 100
+        && data.evaluatedAt is string
+        && data.evaluatedAt.size() <= 50;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['eventId', 'actorUid', 'actorEmail', 'action', 'entityType', 'entityId', 'timestamp'])
+        && data.keys().hasOnly([
+          'id', 'eventId', 'actorUid', 'actorEmail', 'action',
+          'entityType', 'entityId', 'timestamp', 'relevantMetadata'
+        ])
+        && data.eventId is string
+        && data.eventId == logId
+        && data.eventId.size() <= 128
+        && data.actorUid is string
+        && data.actorUid == request.auth.uid
+        && data.actorEmail is string
+        && data.actorEmail.size() >= 5
+        && data.actorEmail.size() <= 150
+        && data.actorEmail.lower() == currentUserEmail()
+        && data.action is string
+        && data.action.size() <= 80
+        && data.entityType in ['candidate', 'vacancy', 'match', 'export', 'user', 'employee', 'evaluation']
+        && data.entityId is string
+        && data.entityId.size() <= 150
+        && data.timestamp is string
+        && data.timestamp.size() <= 50;
+    }
+
+    function isValidDepartment(dept) {
+      return dept in [
+        'technical_office', 'site_engineer', 'document_controller',
+        'accountant', 'storekeeper', 'management', 'surveyor',
+        'HR', 'administrative', 'security_hse', 'other'
+      ];
+    }
+
+    function isValidEmployee(data, employeeId) {
+      return data.keys().hasAll([
+          'employeeId', 'employeeCode', 'fullName', 'department',
+          'jobTitle', 'hireDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'employeeId', 'employeeCode', 'fullName', 'fullNameArabic',
+          'department', 'jobTitle', 'projectSite', 'phone', 'email',
+          'hireDate', 'status', 'sourceCandidateId', 'notes',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.employeeId is string
+        && data.employeeId == employeeId
+        && data.employeeId.size() <= 128
+        && data.employeeCode is string
+        && data.employeeCode.size() >= 1
+        && data.employeeCode.size() <= 64
+        && data.fullName is string
+        && data.fullName.size() >= 1
+        && data.fullName.size() <= 200
+        && isValidDepartment(data.department)
+        && data.jobTitle is string
+        && data.jobTitle.size() >= 1
+        && data.jobTitle.size() <= 150
+        && data.hireDate is string
+        && data.hireDate.size() <= 30
+        && data.status in ['active', 'on_leave', 'suspended', 'terminated']
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && (!('fullNameArabic' in data) || data.fullNameArabic == null || (data.fullNameArabic is string && data.fullNameArabic.size() <= 200))
+        && (!('projectSite' in data) || data.projectSite == null || (data.projectSite is string && data.projectSite.size() <= 150))
+        && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 50))
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 150))
+        && (!('sourceCandidateId' in data) || data.sourceCandidateId == null || (data.sourceCandidateId is string && data.sourceCandidateId.size() <= 128))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2000))
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 150));
+    }
+
+    function isValidDepartmentEvalTemplate(data, deptId) {
+      return data.keys().hasAll(['department', 'criteria', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['department', 'criteria', 'updatedAt', 'updatedBy'])
+        && isValidDepartment(data.department)
+        && data.department == deptId
+        && data.criteria is list
+        && data.criteria.size() >= 1
+        && data.criteria.size() <= 30
+        && data.criteria[0] is map
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && data.updatedBy is string
+        && data.updatedBy.size() <= 150;
+    }
+
+    function isValidMonthlyEvaluation(data, evalId) {
+      return data.keys().hasAll([
+          'evaluationId', 'employeeId', 'employeeCode', 'employeeName',
+          'department', 'month', 'criteriaScores', 'totalScore',
+          'evaluatedWeightPercent', 'gradeAr', 'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'evaluationId', 'employeeId', 'employeeCode', 'employeeName',
+          'department', 'month', 'criteriaScores', 'totalScore',
+          'evaluatedWeightPercent', 'gradeAr', 'uploadedSources', 'notes',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.evaluationId is string
+        && data.evaluationId == evalId
+        && data.evaluationId.size() <= 160
+        && data.employeeId is string
+        && isValidId(data.employeeId)
+        && data.month is string
+        && data.month.size() == 7
+        && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && evalId == data.employeeId + '_' + data.month
+        && data.employeeCode is string
+        && data.employeeCode.size() >= 1
+        && data.employeeCode.size() <= 64
+        && data.employeeName is string
+        && data.employeeName.size() >= 1
+        && data.employeeName.size() <= 200
+        && isValidDepartment(data.department)
+        && data.criteriaScores is map
+        && data.totalScore is number
+        && data.totalScore >= 0
+        && data.totalScore <= 100
+        && data.evaluatedWeightPercent is number
+        && data.evaluatedWeightPercent >= 0
+        && data.evaluatedWeightPercent <= 100
+        && data.gradeAr is string
+        && data.gradeAr.size() <= 40
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && data.updatedBy is string
+        && data.updatedBy.size() <= 150
+        && (!('uploadedSources' in data) || (data.uploadedSources is list && data.uploadedSources.size() <= 30))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2000));
+    }
+
+    // -------------------------------------------------------------
+    // 1. Authorized Emails Allowlist (Admin-Managed Only)
+    // -------------------------------------------------------------
+    match /authorizedEmails/{emailKey} {
+      // Single-doc get: Admin can read any; verified user can check ONLY their own email
+      allow get: if isSignedIn() && isValidEmailId(emailKey) && (
+        isAdmin() || (isVerifiedEmail() && currentUserEmail() == emailKey)
+      );
+
+      // List all authorized emails: STRICTLY Admin only (no staff PII leak)
+      allow list: if isSignedIn() && isAdmin();
+
+      // Create new authorized user or admin email: STRICTLY Admin only
+      allow create: if isSignedIn()
+        && isValidEmailId(emailKey)
+        && isValidAuthorizedEmail(incoming(), emailKey)
+        && isAdmin();
+
+      // Update:
+      //  - Admin can update role/status/profile (cannot demote/deactivate primary admin)
+      //  - Authorized user can ONLY sync their own uid/lastLogin/updatedAt on sign-in
+      allow update: if isSignedIn()
+        && isValidEmailId(emailKey)
+        && isValidAuthorizedEmail(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && (emailKey != 'elmassacloud@gmail.com' || (incoming().role == 'admin' && incoming().active == true)))
+          || (
+            isVerifiedEmail()
+            && currentUserEmail() == emailKey
+            && existing().active == true
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().addedBy == existing().addedBy
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'lastLogin', 'updatedAt'])
+            && incoming().uid == request.auth.uid
+          )
+        );
+
+      // Delete: STRICTLY Admin only, and primary admin cannot be deleted
+      allow delete: if isSignedIn()
+        && isValidEmailId(emailKey)
+        && emailKey != 'elmassacloud@gmail.com'
+        && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 2. Users Profiles Collection
+    // -------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        isAdmin() || (isAuthorizedUser() && request.auth.uid == userId)
+      );
+
+      allow list: if isSignedIn() && isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && (
+          isAdmin()
+          || (
+            isAuthorizedUser()
+            && request.auth.uid == userId
+            && incoming().email.lower() == currentUserEmail()
+            && incoming().active == true
+            && (
+              (isPrimaryAdmin() && incoming().role == 'admin')
+              || (!isPrimaryAdmin() && incoming().role == authorizedRecord().role)
+            )
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            isAuthorizedUser()
+            && request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'lastLogin', 'phone', 'department'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 3. Candidates Collection
+    // -------------------------------------------------------------
+    match /candidates/{candidateId} {
+      allow get: if isSignedIn() && isValidId(candidateId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidId(candidateId)
+        && isValidCandidate(incoming(), candidateId)
+        && isRecruiter();
+
+      allow update: if isSignedIn()
+        && isValidId(candidateId)
+        && isValidCandidate(incoming(), candidateId)
+        && incoming().candidateId == existing().candidateId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isRecruiter()
+          || (
+            isHiringManager()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hrNotes', 'interviewDate', 'interviewerName', 'interviewFeedback',
+              'interviewerRating', 'interviewerRecommendation', 'interviewQuestionsGuide',
+              'recruitmentStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(candidateId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 3b. Candidate CV File Chunks Collection (Separated Base64 Storage)
+    // -------------------------------------------------------------
+    match /candidateFiles/{chunkId} {
+      allow get: if isSignedIn() && isValidId(chunkId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAdmin();
+
+      // Atomic creation guaranteed via existsAfter on parent candidate document
+      allow create: if isSignedIn()
+        && isValidId(chunkId)
+        && isValidCandidateFileChunk(incoming(), chunkId)
+        && isRecruiter()
+        && existsAfter(/databases/$(database)/documents/candidates/$(incoming().candidateId));
+
+      allow update: if isSignedIn()
+        && isValidId(chunkId)
+        && isValidCandidateFileChunk(incoming(), chunkId)
+        && incoming().candidateId == existing().candidateId
+        && incoming().index == existing().index
+        && isRecruiter();
+
+      // Allow recruiters (and admins via isRecruiter) to delete chunks when replacing or deleting a CV
+      allow delete: if isSignedIn() && isValidId(chunkId) && isRecruiter();
+    }
+
+    // -------------------------------------------------------------
+    // 4. Job Vacancies Collection
+    // -------------------------------------------------------------
+    match /jobVacancies/{jobId} {
+      allow get: if isSignedIn() && isValidId(jobId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidId(jobId)
+        && isValidJobVacancy(incoming(), jobId)
+        && isRecruiter();
+
+      allow update: if isSignedIn()
+        && isValidId(jobId)
+        && isValidJobVacancy(incoming(), jobId)
+        && incoming().jobId == existing().jobId
+        && incoming().createdAt == existing().createdAt
+        && isRecruiter();
+
+      allow delete: if isSignedIn() && isValidId(jobId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 5. Candidate Matches Collection
+    // -------------------------------------------------------------
+    match /candidateMatches/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidId(matchId)
+        && isValidCandidateMatch(incoming(), matchId)
+        && (isRecruiter() || isHiringManager());
+
+      allow update: if isSignedIn()
+        && isValidId(matchId)
+        && isValidCandidateMatch(incoming(), matchId)
+        && incoming().matchId == existing().matchId
+        && incoming().candidateId == existing().candidateId
+        && incoming().jobId == existing().jobId
+        && (isRecruiter() || isHiringManager());
+
+      allow delete: if isSignedIn() && isValidId(matchId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 6. Audit Logs Collection (Append-Only, Admin-Only Reads)
+    // -------------------------------------------------------------
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming(), logId)
+        && isAuthorizedUser();
+
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------
+    // 7. Employees Registry Collection
+    // -------------------------------------------------------------
+    match /employees/{employeeId} {
+      allow get: if isSignedIn() && isValidId(employeeId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidId(employeeId)
+        && isValidEmployee(incoming(), employeeId)
+        && isRecruiter();
+
+      allow update: if isSignedIn()
+        && isValidId(employeeId)
+        && isValidEmployee(incoming(), employeeId)
+        && incoming().employeeId == existing().employeeId
+        && incoming().createdAt == existing().createdAt
+        && isRecruiter();
+
+      allow delete: if isSignedIn() && isValidId(employeeId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 8. Department Evaluation Templates (Custom Weights per Dept)
+    // -------------------------------------------------------------
+    match /departmentEvalTemplates/{deptId} {
+      allow get: if isSignedIn() && isValidDepartment(deptId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidDepartment(deptId)
+        && isValidDepartmentEvalTemplate(incoming(), deptId)
+        && isRecruiter();
+
+      allow update: if isSignedIn()
+        && isValidDepartment(deptId)
+        && isValidDepartmentEvalTemplate(incoming(), deptId)
+        && incoming().department == existing().department
+        && isRecruiter();
+
+      allow delete: if isSignedIn() && isValidDepartment(deptId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 9. Monthly Employee Evaluations (Merged from Separate Sheets)
+    // -------------------------------------------------------------
+    match /monthlyEvaluations/{evalId} {
+      allow get: if isSignedIn() && isValidId(evalId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidId(evalId)
+        && isValidMonthlyEvaluation(incoming(), evalId)
+        && (isRecruiter() || isHiringManager())
+        && exists(/databases/$(database)/documents/employees/$(incoming().employeeId));
+
+      allow update: if isSignedIn()
+        && isValidId(evalId)
+        && isValidMonthlyEvaluation(incoming(), evalId)
+        && incoming().evaluationId == existing().evaluationId
+        && incoming().employeeId == existing().employeeId
+        && incoming().month == existing().month
+        && incoming().createdAt == existing().createdAt
+        && (isRecruiter() || isHiringManager());
+
+      allow delete: if isSignedIn() && isValidId(evalId) && isAdmin();
+    }
+  }
+}

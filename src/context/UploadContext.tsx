@@ -1,0 +1,1058 @@
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useMemo,
+  useCallback,
+} from 'react';
+import { Candidate, CandidateCategory, ExtractionResultJSON } from '../types';
+import { CATEGORIES_CONFIG, detectCandidateCategory } from '../utils/categoryClassifier';
+import { formatArabicCandidateName } from '../utils/arabicTranslationUtils';
+import { fetchCandidateCvBase64 } from '../services/firestoreService';
+import { useRecruitment } from './RecruitmentContext';
+import { useAuth } from './AuthContext';
+import { useLanguage } from './LanguageContext';
+
+export type CloudSaveStatus = 'saving' | 'saved' | 'save_failed';
+
+export interface UploadQueueItem {
+  id: string; // Always equals candidateId for 1:1 sync with Firestore
+  candidateId: string;
+  file?: File;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  totalChunks: number;
+  cloudStatus: CloudSaveStatus;
+  cloudErrorMessage?: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  errorMessage?: string;
+  progress: number;
+  extractedCandidate?: Candidate;
+  extractedCandidateName?: string;
+  extractedAppliedJobTitle?: string;
+  createdAt: string;
+  // Target Assignment per CV
+  targetJobId?: string | null;
+  targetJobTitle?: string | null;
+  targetJobDepartment?: string | null;
+  targetCategory?: CandidateCategory | null;
+}
+
+interface UploadContextType {
+  queue: UploadQueueItem[];
+  isSavingToCloud: boolean;
+  isProcessingQueue: boolean;
+  selectedCategory: CandidateCategory;
+  setSelectedCategory: (cat: CandidateCategory) => void;
+  uploadNotice: string | null;
+  clearUploadNotice: () => void;
+
+  // Derived real-time counts
+  savingToCloudCount: number;
+  savedInCloudPendingCount: number;
+  queuedCount: number;
+  processingCount: number;
+  completedInQueueCount: number;
+  failedCount: number;
+  unextractedInQueueCount: number;
+  currentlyProcessingItems: UploadQueueItem[];
+  currentlyProcessingItem: UploadQueueItem | null;
+
+  // Actions
+  addFilesToQueue: (files: FileList | File[]) => void;
+  applyCurrentTargetToAllPending: () => Promise<void>;
+  updateItemTarget: (itemId: string, targetKey: string) => Promise<void>;
+  processQueueItem: (item: UploadQueueItem) => Promise<void>;
+  startBatchProcessing: () => Promise<void>;
+  retryFailedItems: () => Promise<void>;
+  removeFromQueue: (id: string) => Promise<void>;
+  clearCompletedFromQueue: () => void;
+  deleteAllPendingFromCloud: () => Promise<void>;
+}
+
+const UploadContext = createContext<UploadContextType | undefined>(undefined);
+
+const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+const CLOUD_SAVE_CONCURRENCY = 2;
+const EXTRACT_CONCURRENCY = 1;
+const INTER_FILE_PACING_MS = 700;
+const TRANSIENT_RETRY_COOLDOWN_MS = 4000;
+
+function isTransientExtractionError(status: number, message: string): boolean {
+  if ([408, 429, 500, 502, 503, 504].includes(status)) return true;
+  return /503|504|502|429|timeout|gateway|UNAVAILABLE|high demand|overloaded|ضغطاً مرتفعاً|مهلة انتظار|Failed to fetch/i.test(
+    message
+  );
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const cleanBase64 = result.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+      resolve(cleanBase64);
+    };
+    reader.onerror = error => reject(error);
+  });
+}
+
+function derivePlaceholderNameFromFile(fileName: string): string {
+  const withoutExt = (fileName || '').replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  return (withoutExt || 'سيرة ذاتية قيد الاستخراج').slice(0, 180);
+}
+
+function buildPendingCandidateDoc(params: {
+  candidateId: string;
+  fileName: string;
+  mimeType: string;
+  base64: string;
+  createdAt: string;
+  targetJobId?: string | null;
+  targetJobTitle?: string | null;
+  targetCategory?: CandidateCategory | null;
+  recruiterUid: string;
+  recruiterEmail: string;
+}): Candidate {
+  const chunksCount = params.base64 ? Math.ceil(params.base64.length / 700_000) : 0;
+  return {
+    id: params.candidateId,
+    candidateId: params.candidateId,
+    fullName: derivePlaceholderNameFromFile(params.fileName),
+    phone: null,
+    email: null,
+    currentLocation: null,
+    appliedJobId: params.targetJobId || null,
+    appliedJobTitle: (params.targetJobTitle || 'طلب عام').slice(0, 150),
+    currentJobTitle: null,
+    category: params.targetCategory || 'technical_office',
+    totalExperienceYears: null,
+    relevantExperienceYears: null,
+    currentCompany: null,
+    previousCompanies: [],
+    educationLevel: null,
+    university: null,
+    graduationYear: null,
+    graduationGrade: null,
+    technicalSkills: [],
+    softwareSkills: [],
+    constructionExperience: null,
+    projectExperience: [],
+    certifications: [],
+    languages: [],
+    currentSalary: null,
+    expectedSalary: null,
+    noticePeriod: null,
+    fullNameArabic: null,
+    totalExperienceFormattedArabic: null,
+    qualificationAndUniversityArabic: null,
+    currentRoleAndCompanyArabic: null,
+    coursesAndCertificationsArabic: null,
+    careerHistoryWithPeriodsArabic: null,
+    cvStoragePath: `cvs/${params.candidateId}/${params.fileName}`.slice(0, 500),
+    cvOriginalFileName: params.fileName.slice(0, 255),
+    cvMimeType: params.mimeType.slice(0, 100),
+    fileName: params.fileName.slice(0, 255),
+    mimeType: params.mimeType.slice(0, 100),
+    totalChunks: chunksCount,
+    cvBase64Data: params.base64,
+    extractionStatus: 'pending',
+    extractionConfidence: null,
+    extractionErrorMessage: null,
+    missingFields: [],
+    duplicateStatus: 'unique',
+    recruitmentStatus: 'New Application',
+    hrNotes: '',
+    assignedRecruiterId: params.recruiterUid,
+    createdAt: params.createdAt,
+    updatedAt: params.createdAt,
+    createdBy: params.recruiterEmail,
+    isDemo: false,
+  };
+}
+
+function pendingRecordToQueueItem(rec: Candidate, isAr: boolean): UploadQueueItem {
+  const catMeta = CATEGORIES_CONFIG.find(c => c.id === rec.category);
+  const resolvedTitle =
+    rec.appliedJobTitle ||
+    (catMeta ? (isAr ? catMeta.titleAr : catMeta.titleEn) : undefined) ||
+    null;
+  const candidateId = rec.candidateId || rec.id;
+
+  return {
+    id: candidateId,
+    candidateId,
+    fileName: rec.fileName || rec.cvOriginalFileName || rec.fullName || 'CV.pdf',
+    fileSize: 0,
+    mimeType: rec.mimeType || rec.cvMimeType || 'application/pdf',
+    totalChunks: typeof rec.totalChunks === 'number' ? rec.totalChunks : 0,
+    cloudStatus: 'saved',
+    status: rec.extractionStatus === 'failed' ? 'failed' : 'queued',
+    errorMessage: rec.extractionErrorMessage || undefined,
+    progress: 0,
+    createdAt: rec.createdAt || new Date().toISOString(),
+    targetJobId: rec.appliedJobId || null,
+    targetJobTitle: resolvedTitle,
+    targetJobDepartment: resolvedTitle,
+    targetCategory: rec.category || 'technical_office',
+  };
+}
+
+export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const {
+    pendingUploadRecords,
+    allCandidateRecords,
+    saveCandidate,
+    deleteCandidate,
+  } = useRecruitment();
+  const { currentUser } = useAuth();
+  const { language } = useLanguage();
+  const isAr = language === 'ar';
+
+  const [selectedCategory, setSelectedCategory] = useState<CandidateCategory>('technical_office');
+  const [queue, setQueue] = useState<UploadQueueItem[]>([]);
+  const [isSavingToCloud, setIsSavingToCloud] = useState<boolean>(false);
+  const [isProcessingQueue, setIsProcessingQueue] = useState<boolean>(false);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+
+  const queueRef = useRef<UploadQueueItem[]>(queue);
+  const allRecordsRef = useRef<Candidate[]>(allCandidateRecords);
+  const savingLockRef = useRef<boolean>(false);
+  const processingLockRef = useRef<boolean>(false);
+  const pendingCloudSaveIdsRef = useRef<Set<string>>(new Set());
+  const inFlightExtractIdsRef = useRef<Set<string>>(new Set());
+  const dismissedCompletedIdsRef = useRef<Set<string>>(new Set());
+  const lastUserUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+
+  useEffect(() => {
+    allRecordsRef.current = allCandidateRecords;
+  }, [allCandidateRecords]);
+
+  // Reset local session state on sign-out or user switch
+  useEffect(() => {
+    const uid = currentUser?.uid || null;
+    if (lastUserUidRef.current !== uid) {
+      lastUserUidRef.current = uid;
+      setQueue([]);
+      queueRef.current = [];
+      setIsSavingToCloud(false);
+      setIsProcessingQueue(false);
+      savingLockRef.current = false;
+      processingLockRef.current = false;
+      pendingCloudSaveIdsRef.current.clear();
+      inFlightExtractIdsRef.current.clear();
+      dismissedCompletedIdsRef.current.clear();
+    }
+  }, [currentUser?.uid]);
+
+  // Sync Firebase-persisted pending/failed uploads into the active queue (survives refresh & cross-device login)
+  useEffect(() => {
+    if (!currentUser) return;
+
+    setQueue(prev => {
+      const existingById = new Map<string, UploadQueueItem>();
+      prev.forEach(item => existingById.set(item.candidateId, item));
+
+      const firestorePendingIds = new Set<string>();
+      const merged: UploadQueueItem[] = [...prev];
+
+      for (const rec of pendingUploadRecords) {
+        const cid = rec.candidateId || rec.id;
+        firestorePendingIds.add(cid);
+        const existing = existingById.get(cid);
+        if (!existing) {
+          merged.push(pendingRecordToQueueItem(rec, isAr));
+        } else if (
+          existing.status !== 'processing' &&
+          existing.cloudStatus === 'saved' &&
+          !inFlightExtractIdsRef.current.has(cid)
+        ) {
+          // Keep cloud status & error message aligned with Firestore
+          const idx = merged.findIndex(m => m.candidateId === cid);
+          if (idx >= 0) {
+            merged[idx] = {
+              ...merged[idx],
+              totalChunks:
+                typeof rec.totalChunks === 'number' ? rec.totalChunks : merged[idx].totalChunks,
+              createdAt: rec.createdAt || merged[idx].createdAt,
+            };
+          }
+        }
+      }
+
+      // Drop stale cloud-only items that were deleted remotely (never drop locally saving, processing, or completed items)
+      const cleaned = merged.filter(item => {
+        if (item.status === 'completed') return !dismissedCompletedIdsRef.current.has(item.candidateId);
+        if (item.status === 'processing') return true;
+        if (item.cloudStatus === 'saving' || item.cloudStatus === 'save_failed') return true;
+        return firestorePendingIds.has(item.candidateId);
+      });
+
+      queueRef.current = cleaned;
+      return cleaned;
+    });
+  }, [pendingUploadRecords, currentUser, isAr]);
+
+  const clearUploadNotice = useCallback(() => {
+    setUploadNotice(null);
+  }, []);
+
+  const getCurrentDefaultTarget = useCallback(() => {
+    const meta = CATEGORIES_CONFIG.find(c => c.id === selectedCategory);
+    return {
+      targetJobId: null,
+      targetJobTitle: meta ? (isAr ? meta.titleAr : meta.titleEn) : 'Department Assignment',
+      targetJobDepartment: meta ? (isAr ? meta.titleAr : meta.titleEn) : undefined,
+      targetCategory: selectedCategory,
+    };
+  }, [selectedCategory, isAr]);
+
+  // Background pool that immediately persists newly added files to Firebase Firestore (`candidates` + `candidateFiles`)
+  const drainCloudSaveQueue = useCallback(async () => {
+    if (savingLockRef.current) return;
+    savingLockRef.current = true;
+    setIsSavingToCloud(true);
+
+    const saveOne = async (candidateId: string) => {
+      const item = queueRef.current.find(q => q.candidateId === candidateId);
+      if (!item || !item.file || item.cloudStatus === 'saved') return;
+
+      try {
+        const base64 = await fileToBase64(item.file);
+        const pendingDoc = buildPendingCandidateDoc({
+          candidateId: item.candidateId,
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          base64,
+          createdAt: item.createdAt,
+          targetJobId: item.targetJobId,
+          targetJobTitle: item.targetJobTitle,
+          targetCategory: item.targetCategory,
+          recruiterUid: currentUser?.uid || 'hr_admin',
+          recruiterEmail: currentUser?.email || 'elmassacloud@gmail.com',
+        });
+
+        const saved = await saveCandidate(pendingDoc, { silent: true });
+
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === candidateId
+              ? {
+                  ...q,
+                  cloudStatus: 'saved' as const,
+                  cloudErrorMessage: undefined,
+                  totalChunks: saved.totalChunks ?? pendingDoc.totalChunks ?? 0,
+                  createdAt: saved.createdAt || q.createdAt,
+                }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      } catch (err: any) {
+        console.error(`Failed to save ${item.fileName} to Firebase:`, err);
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === candidateId
+              ? {
+                  ...q,
+                  cloudStatus: 'save_failed' as const,
+                  cloudErrorMessage:
+                    err?.message ||
+                    (isAr
+                      ? 'تعذر الحفظ المبدئي في Firebase — سيتم المحاولة مجدداً عند الاستخراج'
+                      : 'Initial cloud save failed — will retry during extraction'),
+                }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      }
+    };
+
+    try {
+      const worker = async () => {
+        while (pendingCloudSaveIdsRef.current.size > 0) {
+          const nextId = pendingCloudSaveIdsRef.current.values().next().value as string | undefined;
+          if (!nextId) break;
+          pendingCloudSaveIdsRef.current.delete(nextId);
+          await saveOne(nextId);
+        }
+      };
+
+      const workers = Array.from({ length: CLOUD_SAVE_CONCURRENCY }, () => worker());
+      await Promise.all(workers);
+    } finally {
+      savingLockRef.current = false;
+      setIsSavingToCloud(false);
+    }
+  }, [currentUser?.email, currentUser?.uid, isAr, saveCandidate]);
+
+  const addFilesToQueue = useCallback(
+    (files: FileList | File[]) => {
+      const defaultTarget = getCurrentDefaultTarget();
+      const newItems: UploadQueueItem[] = [];
+      const rejectedReasons: string[] = [];
+
+      const validTypes = [
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/msword',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'text/plain',
+      ];
+
+      const extMimeMap: Record<string, string> = {
+        pdf: 'application/pdf',
+        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        doc: 'application/msword',
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        webp: 'image/webp',
+        txt: 'text/plain',
+      };
+
+      const baseTimestamp = Date.now();
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+
+        if (file.size > MAX_FILE_SIZE_BYTES) {
+          rejectedReasons.push(
+            isAr
+              ? `${file.name}: يتجاوز الحد الأقصى المسموح به (25 ميجابايت)`
+              : `${file.name}: exceeds 25MB limit`
+          );
+          continue;
+        }
+
+        const ext = file.name.split('.').pop()?.toLowerCase();
+        const isValidExt = ['pdf', 'docx', 'doc', 'png', 'jpg', 'jpeg', 'webp', 'txt'].includes(
+          ext || ''
+        );
+
+        if (!validTypes.includes(file.type) && !isValidExt) {
+          rejectedReasons.push(
+            isAr
+              ? `${file.name}: تنسيق غير مدعوم (المدعوم: PDF, DOCX, PNG, JPG, TXT)`
+              : `${file.name}: unsupported file format`
+          );
+          continue;
+        }
+
+        const candidateId = `cand_${baseTimestamp}_${i}_${Math.random().toString(36).slice(2, 7)}`;
+        const createdAt = new Date(baseTimestamp + i).toISOString();
+
+        const item: UploadQueueItem = {
+          id: candidateId,
+          candidateId,
+          file,
+          fileName: file.name,
+          fileSize: file.size,
+          mimeType: file.type || (ext && extMimeMap[ext]) || 'application/octet-stream',
+          totalChunks: 0,
+          cloudStatus: 'saving',
+          status: 'queued',
+          progress: 0,
+          createdAt,
+          ...defaultTarget,
+        };
+
+        newItems.push(item);
+        pendingCloudSaveIdsRef.current.add(candidateId);
+      }
+
+      if (rejectedReasons.length > 0) {
+        setUploadNotice(rejectedReasons.join(' • '));
+      } else {
+        setUploadNotice(null);
+      }
+
+      if (newItems.length > 0) {
+        setQueue(prev => {
+          const next = [...newItems, ...prev];
+          queueRef.current = next;
+          return next;
+        });
+        void drainCloudSaveQueue();
+      }
+    },
+    [drainCloudSaveQueue, getCurrentDefaultTarget, isAr]
+  );
+
+  const syncPendingTargetToFirestore = useCallback(
+    async (
+      candidateId: string,
+      targetCategory: CandidateCategory,
+      targetJobTitle: string
+    ) => {
+      const existing = allRecordsRef.current.find(
+        c => c.id === candidateId || c.candidateId === candidateId
+      );
+      if (!existing || existing.extractionStatus === 'completed') return;
+      try {
+        await saveCandidate(
+          {
+            ...existing,
+            category: targetCategory,
+            appliedJobId: null,
+            appliedJobTitle: targetJobTitle.slice(0, 150),
+            updatedAt: new Date().toISOString(),
+          },
+          { silent: true }
+        );
+      } catch (err) {
+        console.warn('Could not sync updated target category to Firestore:', err);
+      }
+    },
+    [saveCandidate]
+  );
+
+  const applyCurrentTargetToAllPending = useCallback(async () => {
+    const defaultTarget = getCurrentDefaultTarget();
+    const affectedIds: string[] = [];
+
+    setQueue(prev => {
+      const next = prev.map(q => {
+        if (q.status === 'queued') {
+          affectedIds.push(q.candidateId);
+          return { ...q, ...defaultTarget };
+        }
+        return q;
+      });
+      queueRef.current = next;
+      return next;
+    });
+
+    // Update already-saved pending Firestore records in small parallel batches
+    const pendingToUpdate = [...affectedIds];
+    const worker = async () => {
+      while (pendingToUpdate.length > 0) {
+        const cid = pendingToUpdate.shift();
+        if (!cid) break;
+        await syncPendingTargetToFirestore(
+          cid,
+          defaultTarget.targetCategory,
+          defaultTarget.targetJobTitle
+        );
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, () => worker()));
+  }, [getCurrentDefaultTarget, syncPendingTargetToFirestore]);
+
+  const updateItemTarget = useCallback(
+    async (itemId: string, targetKey: string) => {
+      if (!targetKey.startsWith('cat_')) return;
+      const catId = targetKey.replace('cat_', '') as CandidateCategory;
+      const meta = CATEGORIES_CONFIG.find(c => c.id === catId);
+      const targetJobTitle = meta ? (isAr ? meta.titleAr : meta.titleEn) : 'Department';
+
+      setQueue(prev => {
+        const next = prev.map(item =>
+          item.id === itemId
+            ? {
+                ...item,
+                targetJobId: null,
+                targetJobTitle,
+                targetJobDepartment: targetJobTitle,
+                targetCategory: catId,
+              }
+            : item
+        );
+        queueRef.current = next;
+        return next;
+      });
+
+      await syncPendingTargetToFirestore(itemId, catId, targetJobTitle);
+    },
+    [isAr, syncPendingTargetToFirestore]
+  );
+
+  const processQueueItem = useCallback(
+    async (item: UploadQueueItem) => {
+      const candidateId = item.candidateId || item.id;
+      if (inFlightExtractIdsRef.current.has(candidateId)) return;
+      inFlightExtractIdsRef.current.add(candidateId);
+
+      // Wait briefly if this specific item is still finishing its initial Firebase chunk upload
+      for (let waitAttempt = 0; waitAttempt < 30; waitAttempt++) {
+        const live = queueRef.current.find(q => q.candidateId === candidateId);
+        if (!live || live.cloudStatus !== 'saving') break;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+
+      const latestItem = queueRef.current.find(q => q.candidateId === candidateId) || item;
+
+      setQueue(prev => {
+        const next = prev.map(q =>
+          q.candidateId === candidateId
+            ? { ...q, status: 'processing' as const, progress: 25, errorMessage: undefined }
+            : q
+        );
+        queueRef.current = next;
+        return next;
+      });
+
+      try {
+        // Prefer local in-memory File handle (0 Firestore read); otherwise assemble directly from Firebase `candidateFiles`!
+        let base64: string | null = null;
+        if (latestItem.file) {
+          base64 = await fileToBase64(latestItem.file);
+        } else {
+          const existingRecord = allRecordsRef.current.find(
+            c => c.id === candidateId || c.candidateId === candidateId
+          );
+          base64 = await fetchCandidateCvBase64({
+            id: candidateId,
+            candidateId,
+            totalChunks: existingRecord?.totalChunks ?? latestItem.totalChunks,
+            cvBase64Data: existingRecord?.cvBase64Data,
+          });
+        }
+
+        if (!base64) {
+          throw new Error(
+            isAr
+              ? 'تعذر العثور على ملف السيرة الذاتية الأصلي في Firebase.'
+              : 'Original CV file could not be retrieved from Firebase.'
+          );
+        }
+
+        setQueue(prev => {
+          const next = prev.map(q => (q.candidateId === candidateId ? { ...q, progress: 55 } : q));
+          queueRef.current = next;
+          return next;
+        });
+
+        let resData: any = null;
+        let lastRequestError: Error | null = null;
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_COOLDOWN_MS));
+          }
+
+          try {
+            const response = await fetch('/api/extract-cv', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fileBase64: base64,
+                mimeType: latestItem.mimeType,
+                fileName: latestItem.fileName,
+                targetJobTitle: latestItem.targetJobTitle || undefined,
+                targetJobDepartment: latestItem.targetJobDepartment || undefined,
+              }),
+            });
+
+            const rawText = await response.text();
+            let parsed: any = null;
+            try {
+              parsed = rawText ? JSON.parse(rawText) : null;
+            } catch {
+              const isGatewayOrTimeout =
+                [502, 503, 504].includes(response.status) ||
+                /timeout|gateway|504|502|503|<html/i.test(rawText);
+              const friendlyMsg = isGatewayOrTimeout
+                ? isAr
+                  ? 'انتهت مهلة انتظار الخادم مؤقتاً بسبب ضغط الطلبات على Gemini. يرجى إعادة المحاولة.'
+                  : 'Server gateway timeout due to temporary high demand on Gemini. Please retry.'
+                : isAr
+                ? `استجابة غير متوقعة من الخادم (HTTP ${response.status}). يرجى إعادة المحاولة.`
+                : `Unexpected server response (HTTP ${response.status}). Please retry.`;
+              const err = new Error(friendlyMsg);
+              if (attempt === 0 && isTransientExtractionError(response.status, friendlyMsg)) {
+                lastRequestError = err;
+                continue;
+              }
+              throw err;
+            }
+
+            if (!response.ok || !parsed?.success) {
+              const msg = parsed?.error || `Gemini extraction failed (HTTP ${response.status})`;
+              const err = new Error(msg);
+              if (attempt === 0 && isTransientExtractionError(response.status, msg)) {
+                lastRequestError = err;
+                continue;
+              }
+              throw err;
+            }
+
+            resData = parsed;
+            lastRequestError = null;
+            break;
+          } catch (fetchErr: any) {
+            const msg = fetchErr?.message || 'Network error during extraction';
+            if (attempt === 0 && isTransientExtractionError(0, msg)) {
+              lastRequestError = fetchErr instanceof Error ? fetchErr : new Error(msg);
+              continue;
+            }
+            throw fetchErr;
+          }
+        }
+
+        if (!resData) {
+          throw lastRequestError || new Error('Gemini extraction failed');
+        }
+
+        const data: ExtractionResultJSON = resData.data;
+
+        const existingRecord = allRecordsRef.current.find(
+          c => c.id === candidateId || c.candidateId === candidateId
+        );
+        const alreadySavedChunks =
+          latestItem.cloudStatus === 'saved' &&
+          ((existingRecord?.totalChunks ?? latestItem.totalChunks) > 0);
+
+        const assignedJobId = latestItem.targetJobId || existingRecord?.appliedJobId || null;
+        const assignedJobTitle = (
+          latestItem.targetJobTitle ||
+          data.appliedJobTitle ||
+          existingRecord?.appliedJobTitle ||
+          (isAr ? 'طلب عام' : 'General Application')
+        ).slice(0, 150);
+        const assignedCategory =
+          latestItem.targetCategory ||
+          existingRecord?.category ||
+          detectCandidateCategory(data as any);
+
+        const resolvedFullName = (
+          data.fullName ||
+          derivePlaceholderNameFromFile(latestItem.fileName)
+        ).slice(0, 200);
+        const originalCreatedAt = existingRecord?.createdAt || latestItem.createdAt;
+        const resolvedChunksCount = alreadySavedChunks
+          ? existingRecord?.totalChunks ?? latestItem.totalChunks
+          : Math.ceil(base64.length / 700_000);
+
+        const completedCandidate: Candidate = {
+          id: candidateId,
+          candidateId,
+          fullName: resolvedFullName,
+          phone: data.phone,
+          email: data.email,
+          currentLocation: data.currentLocation,
+          appliedJobId: assignedJobId,
+          appliedJobTitle: assignedJobTitle,
+          currentJobTitle: data.currentJobTitle,
+          category: assignedCategory,
+          totalExperienceYears: data.totalExperienceYears,
+          relevantExperienceYears: data.relevantExperienceYears,
+          currentCompany: data.currentCompany,
+          previousCompanies: (data.previousCompanies || []).slice(0, 50),
+          educationLevel: data.educationLevel,
+          university: data.university,
+          graduationYear: data.graduationYear,
+          graduationGrade: data.graduationGrade || null,
+          technicalSkills: (data.technicalSkills || []).slice(0, 100),
+          softwareSkills: (data.softwareSkills || []).slice(0, 100),
+          constructionExperience: data.constructionExperience,
+          projectExperience: data.projectExperience || [],
+          certifications: (data.certifications || []).slice(0, 100),
+          languages: data.languages || [],
+          currentSalary: data.currentSalary,
+          expectedSalary: data.expectedSalary,
+          noticePeriod: data.noticePeriod,
+          fullNameArabic:
+            data.fullNameArabic || formatArabicCandidateName({ fullName: resolvedFullName }),
+          totalExperienceFormattedArabic:
+            data.totalExperienceFormattedArabic ||
+            (data.totalExperienceYears ? `${data.totalExperienceYears} سنة` : null),
+          qualificationAndUniversityArabic: data.qualificationAndUniversityArabic || null,
+          currentRoleAndCompanyArabic: data.currentRoleAndCompanyArabic || null,
+          coursesAndCertificationsArabic: data.coursesAndCertificationsArabic || null,
+          careerHistoryWithPeriodsArabic: data.careerHistoryWithPeriodsArabic || null,
+          cvStoragePath: `cvs/${candidateId}/${latestItem.fileName}`.slice(0, 500),
+          cvOriginalFileName: latestItem.fileName.slice(0, 255),
+          cvMimeType: latestItem.mimeType.slice(0, 100),
+          fileName: latestItem.fileName.slice(0, 255),
+          mimeType: latestItem.mimeType.slice(0, 100),
+          totalChunks: resolvedChunksCount,
+          cvTextExcerpt: data.evidenceSummary,
+          // Only transmit chunks if initial cloud save didn't store them yet
+          cvBase64Data: alreadySavedChunks ? undefined : base64,
+          extractionStatus: 'completed',
+          extractionConfidence: data.extractionConfidence || 90,
+          extractionErrorMessage: null,
+          missingFields: data.missingFields || [],
+          duplicateStatus: 'unique',
+          recruitmentStatus: existingRecord?.recruitmentStatus || 'New Application',
+          hrNotes: (
+            latestItem.targetJobTitle
+              ? `تم التعيين مباشرة لوظيفة/قسم: ${latestItem.targetJobTitle}. مستخرج بواسطة Gemini.`
+              : `Extracted via Gemini. Evidence: ${data.evidenceSummary?.slice(0, 200) || ''}`
+          ).slice(0, 4000),
+          assignedRecruiterId: existingRecord?.assignedRecruiterId || currentUser?.uid || 'hr_admin',
+          createdAt: originalCreatedAt,
+          updatedAt: new Date().toISOString(),
+          createdBy: existingRecord?.createdBy || currentUser?.email || 'elmassacloud@gmail.com',
+          isDemo: false,
+        };
+
+        const savedCandidate = await saveCandidate(completedCandidate, { silent: true });
+
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === candidateId
+              ? {
+                  ...q,
+                  cloudStatus: 'saved' as const,
+                  status: 'completed' as const,
+                  progress: 100,
+                  errorMessage: undefined,
+                  totalChunks: savedCandidate.totalChunks ?? resolvedChunksCount,
+                  extractedCandidate: savedCandidate,
+                  extractedCandidateName: savedCandidate.fullName,
+                  extractedAppliedJobTitle: savedCandidate.appliedJobTitle || undefined,
+                }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      } catch (err: any) {
+        const errMsg = (err?.message || 'Extraction failed').slice(0, 800);
+        console.error(`Failed to process ${latestItem.fileName}:`, err);
+
+        // Persist failure status to the existing Firebase pending record so it can be retried later from any session
+        const existingRecord = allRecordsRef.current.find(
+          c => c.id === candidateId || c.candidateId === candidateId
+        );
+        if (existingRecord && existingRecord.extractionStatus !== 'completed') {
+          try {
+            await saveCandidate(
+              {
+                ...existingRecord,
+                extractionStatus: 'failed',
+                extractionErrorMessage: errMsg,
+                updatedAt: new Date().toISOString(),
+              },
+              { silent: true }
+            );
+          } catch (saveErr) {
+            console.warn('Could not persist failed status to Firestore:', saveErr);
+          }
+        }
+
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === candidateId
+              ? {
+                  ...q,
+                  status: 'failed' as const,
+                  progress: 0,
+                  errorMessage: errMsg,
+                }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      } finally {
+        inFlightExtractIdsRef.current.delete(candidateId);
+      }
+    },
+    [currentUser?.email, currentUser?.uid, isAr, saveCandidate]
+  );
+
+  const runBatch = useCallback(
+    async (includeQueued: boolean, includeFailed: boolean) => {
+      if (processingLockRef.current) return;
+      processingLockRef.current = true;
+      setIsProcessingQueue(true);
+
+      const claimedIds = new Set<string>();
+
+      const pickNextItem = (): UploadQueueItem | undefined => {
+        return queueRef.current.find(item => {
+          if (claimedIds.has(item.candidateId)) return false;
+          if (inFlightExtractIdsRef.current.has(item.candidateId)) return false;
+          if (includeQueued && item.status === 'queued') return true;
+          if (includeFailed && item.status === 'failed') return true;
+          return false;
+        });
+      };
+
+      const worker = async () => {
+        let processedCount = 0;
+        while (true) {
+          const nextItem = pickNextItem();
+          if (!nextItem) break;
+          if (processedCount > 0) {
+            await new Promise(resolve => setTimeout(resolve, INTER_FILE_PACING_MS));
+          }
+          claimedIds.add(nextItem.candidateId);
+          await processQueueItem(nextItem);
+          processedCount++;
+        }
+      };
+
+      try {
+        const workers = Array.from({ length: EXTRACT_CONCURRENCY }, () => worker());
+        await Promise.all(workers);
+      } finally {
+        processingLockRef.current = false;
+        setIsProcessingQueue(false);
+      }
+    },
+    [processQueueItem]
+  );
+
+  const startBatchProcessing = useCallback(async () => {
+    await runBatch(true, true);
+  }, [runBatch]);
+
+  const retryFailedItems = useCallback(async () => {
+    await runBatch(false, true);
+  }, [runBatch]);
+
+  const removeFromQueue = useCallback(
+    async (id: string) => {
+      const target = queueRef.current.find(item => item.id === id || item.candidateId === id);
+      if (!target || target.status === 'processing') return;
+
+      pendingCloudSaveIdsRef.current.delete(target.candidateId);
+
+      // Completed items stay safely in Candidate Database — only hide from visual queue
+      if (target.status === 'completed') {
+        dismissedCompletedIdsRef.current.add(target.candidateId);
+        setQueue(prev => {
+          const next = prev.filter(item => item.candidateId !== target.candidateId);
+          queueRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      // Unextracted item: remove locally and delete from Firebase if saved
+      setQueue(prev => {
+        const next = prev.filter(item => item.candidateId !== target.candidateId);
+        queueRef.current = next;
+        return next;
+      });
+
+      if (target.cloudStatus === 'saved') {
+        await deleteCandidate(target.candidateId, { silent: true });
+      }
+    },
+    [deleteCandidate]
+  );
+
+  const clearCompletedFromQueue = useCallback(() => {
+    setQueue(prev => {
+      prev.forEach(item => {
+        if (item.status === 'completed') {
+          dismissedCompletedIdsRef.current.add(item.candidateId);
+        }
+      });
+      const next = prev.filter(item => item.status !== 'completed');
+      queueRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const deleteAllPendingFromCloud = useCallback(async () => {
+    if (processingLockRef.current) return;
+
+    const pendingItems = queueRef.current.filter(item => item.status !== 'completed');
+    pendingItems.forEach(item => pendingCloudSaveIdsRef.current.delete(item.candidateId));
+
+    setQueue(prev => {
+      const next = prev.filter(item => item.status === 'completed');
+      queueRef.current = next;
+      return next;
+    });
+
+    const savedPending = pendingItems.filter(item => item.cloudStatus === 'saved');
+    const pool = [...savedPending];
+    const worker = async () => {
+      while (pool.length > 0) {
+        const next = pool.shift();
+        if (!next) break;
+        await deleteCandidate(next.candidateId, { silent: true });
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, () => worker()));
+  }, [deleteCandidate]);
+
+  const stats = useMemo(() => {
+    let savingToCloudCount = 0;
+    let savedInCloudPendingCount = 0;
+    let queuedCount = 0;
+    let processingCount = 0;
+    let completedInQueueCount = 0;
+    let failedCount = 0;
+    const currentlyProcessingItems: UploadQueueItem[] = [];
+
+    for (const item of queue) {
+      if (item.status !== 'completed') {
+        if (item.cloudStatus === 'saving') savingToCloudCount++;
+        else if (item.cloudStatus === 'saved') savedInCloudPendingCount++;
+      }
+
+      if (item.status === 'queued') queuedCount++;
+      else if (item.status === 'processing') {
+        processingCount++;
+        currentlyProcessingItems.push(item);
+      } else if (item.status === 'completed') completedInQueueCount++;
+      else if (item.status === 'failed') failedCount++;
+    }
+
+    return {
+      savingToCloudCount,
+      savedInCloudPendingCount,
+      queuedCount,
+      processingCount,
+      completedInQueueCount,
+      failedCount,
+      unextractedInQueueCount: queuedCount + processingCount + failedCount,
+      currentlyProcessingItems,
+      currentlyProcessingItem: currentlyProcessingItems[0] || null,
+    };
+  }, [queue]);
+
+  return (
+    <UploadContext.Provider
+      value={{
+        queue,
+        isSavingToCloud,
+        isProcessingQueue,
+        selectedCategory,
+        setSelectedCategory,
+        uploadNotice,
+        clearUploadNotice,
+        ...stats,
+        addFilesToQueue,
+        applyCurrentTargetToAllPending,
+        updateItemTarget,
+        processQueueItem,
+        startBatchProcessing,
+        retryFailedItems,
+        removeFromQueue,
+        clearCompletedFromQueue,
+        deleteAllPendingFromCloud,
+      }}
+    >
+      {children}
+    </UploadContext.Provider>
+  );
+};
+
+export const useUpload = (): UploadContextType => {
+  const context = useContext(UploadContext);
+  if (!context) {
+    throw new Error('useUpload must be used within an UploadProvider');
+  }
+  return context;
+};
