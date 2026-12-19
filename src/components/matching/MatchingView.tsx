@@ -54,6 +54,7 @@ import {
   downloadDepartmentPlacementPdf,
   downloadVacancyMatchPdf,
 } from '../../services/pdfService';
+import { uploadCvToR2 } from '../../services/r2Service';
 
 interface MatchingViewProps {
   initialCandidate?: Candidate | null;
@@ -346,6 +347,13 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
       const detectedCat = detectCandidateCategory(data as any);
       const candidateId = `cand_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
+      const r2Upload = await uploadCvToR2({
+        file,
+        fileName: file.name,
+        mimeType,
+        department: detectedCat,
+      });
+
       const newCandidate: Candidate = {
         id: candidateId,
         candidateId,
@@ -382,14 +390,17 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
         currentRoleAndCompanyArabic: data.currentRoleAndCompanyArabic || null,
         coursesAndCertificationsArabic: data.coursesAndCertificationsArabic || null,
         careerHistoryWithPeriodsArabic: data.careerHistoryWithPeriodsArabic || null,
-        cvStoragePath: `cvs/${candidateId}/${file.name}`,
-        cvOriginalFileName: file.name,
-        cvMimeType: mimeType,
-        fileName: file.name,
-        mimeType,
-        totalChunks: base64 ? Math.ceil(base64.length / 700_000) : 0,
+        r2Key: r2Upload.r2Key.slice(0, 500),
+        fileUrl: r2Upload.fileUrl.slice(0, 1000),
+        fileType: r2Upload.fileType.slice(0, 100),
+        department: r2Upload.department.slice(0, 100),
+        cvStoragePath: r2Upload.r2Key.slice(0, 500),
+        cvOriginalFileName: r2Upload.fileName.slice(0, 255),
+        cvMimeType: r2Upload.fileType.slice(0, 100),
+        fileName: r2Upload.fileName.slice(0, 255),
+        mimeType: r2Upload.fileType.slice(0, 100),
+        totalChunks: 0,
         cvTextExcerpt: data.evidenceSummary,
-        cvBase64Data: base64,
         extractionStatus: 'completed',
         extractionConfidence: data.extractionConfidence || 90,
         missingFields: data.missingFields || [],

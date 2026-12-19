@@ -12,6 +12,7 @@ import {
   fetchAuditLogs,
   logAuditEvent,
 } from '../services/firestoreService';
+import { deleteCvFromR2 } from '../services/r2Service';
 import { useAuth } from './AuthContext';
 import {
   formatArabicCandidateName,
@@ -217,7 +218,7 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [allCandidateRecords]
   );
 
-  // Uploaded CVs saved in Firebase awaiting AI extraction (or failed extraction) — shown only in Upload Center & Dashboard
+  // Uploaded CVs saved in Cloudflare R2 & Firestore awaiting AI extraction — shown only in Upload Center & Dashboard
   const pendingUploadRecords = useMemo(
     () =>
       allCandidateRecords.filter(
@@ -771,6 +772,13 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const target = allCandidateRecords.find(
       c => c.id === candidateId || c.candidateId === candidateId
     );
+    if (target?.r2Key) {
+      try {
+        await deleteCvFromR2(target.r2Key);
+      } catch (r2Err) {
+        console.warn('Error deleting CV file from Cloudflare R2:', r2Err);
+      }
+    }
     try {
       await deleteCandidateFromFirestore(candidateId, target?.totalChunks);
     } catch (err) {
@@ -793,6 +801,13 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const bulkDeleteCandidates = async (candidateIds: string[]) => {
     for (const id of candidateIds) {
       const target = allCandidateRecords.find(c => c.id === id || c.candidateId === id);
+      if (target?.r2Key) {
+        try {
+          await deleteCvFromR2(target.r2Key);
+        } catch (r2Err) {
+          console.warn('Error deleting CV file from Cloudflare R2 in bulk:', r2Err);
+        }
+      }
       try {
         await deleteCandidateFromFirestore(id, target?.totalChunks);
       } catch (err) {

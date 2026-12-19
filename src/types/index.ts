@@ -136,7 +136,11 @@ export interface Candidate {
   coursesAndCertificationsArabic?: string | null;
   careerHistoryWithPeriodsArabic?: string | null;
   
-  // Storage & Extraction Metadata (lightweight metadata stored in `candidates`; file chunks stored in `candidateFiles`)
+  // Storage & Extraction Metadata (lightweight metadata stored in `candidates`; CV files stored in Cloudflare R2)
+  r2Key?: string | null;
+  fileUrl?: string | null;
+  fileType?: string | null;
+  department?: string | null;
   cvStoragePath: string | null;
   cvOriginalFileName: string;
   cvMimeType: string;

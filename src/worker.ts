@@ -76,7 +76,7 @@ interface FirebaseJwtPayload {
 
 const API_PREFIX = '/api/hr-files';
 const ALLOWED_R2_PREFIX = 'hr/cvs/';
-const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
 const DEFAULT_FIREBASE_PROJECT_ID = 'arcane-anagram-vxtlg';
 const FIREBASE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
@@ -437,7 +437,7 @@ async function handleUploadRequest(
     const declaredSize = Number(contentLengthHeader);
     if (Number.isFinite(declaredSize) && declaredSize > MAX_FILE_SIZE_BYTES) {
       return jsonResponse(
-        { error: 'File exceeds maximum allowed size of 15 MB.' },
+        { error: 'File exceeds maximum allowed size of 25 MB.' },
         413,
         corsHeaders
       );
@@ -460,7 +460,7 @@ async function handleUploadRequest(
     }
     if (uploaded.size > MAX_FILE_SIZE_BYTES) {
       return jsonResponse(
-        { error: 'File exceeds maximum allowed size of 15 MB.' },
+        { error: 'File exceeds maximum allowed size of 25 MB.' },
         413,
         corsHeaders
       );
@@ -486,7 +486,7 @@ async function handleUploadRequest(
 
   if (fileBuffer.byteLength > MAX_FILE_SIZE_BYTES) {
     return jsonResponse(
-      { error: 'File exceeds maximum allowed size of 15 MB.' },
+      { error: 'File exceeds maximum allowed size of 25 MB.' },
       413,
       corsHeaders
     );

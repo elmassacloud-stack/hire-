@@ -11,6 +11,7 @@ import { Candidate, CandidateCategory, ExtractionResultJSON } from '../types';
 import { CATEGORIES_CONFIG, detectCandidateCategory } from '../utils/categoryClassifier';
 import { formatArabicCandidateName } from '../utils/arabicTranslationUtils';
 import { fetchCandidateCvBase64 } from '../services/firestoreService';
+import { uploadCvToR2, fetchCvBase64FromR2 } from '../services/r2Service';
 import { useRecruitment } from './RecruitmentContext';
 import { useAuth } from './AuthContext';
 import { useLanguage } from './LanguageContext';
@@ -25,6 +26,10 @@ export interface UploadQueueItem {
   fileSize: number;
   mimeType: string;
   totalChunks: number;
+  r2Key?: string | null;
+  fileUrl?: string | null;
+  fileType?: string | null;
+  department?: string | null;
   cloudStatus: CloudSaveStatus;
   cloudErrorMessage?: string;
   status: 'queued' | 'processing' | 'completed' | 'failed';
@@ -109,8 +114,10 @@ function derivePlaceholderNameFromFile(fileName: string): string {
 function buildPendingCandidateDoc(params: {
   candidateId: string;
   fileName: string;
-  mimeType: string;
-  base64: string;
+  fileType: string;
+  r2Key: string;
+  fileUrl: string;
+  department: string;
   createdAt: string;
   targetJobId?: string | null;
   targetJobTitle?: string | null;
@@ -118,7 +125,6 @@ function buildPendingCandidateDoc(params: {
   recruiterUid: string;
   recruiterEmail: string;
 }): Candidate {
-  const chunksCount = params.base64 ? Math.ceil(params.base64.length / 700_000) : 0;
   return {
     id: params.candidateId,
     candidateId: params.candidateId,
@@ -153,13 +159,16 @@ function buildPendingCandidateDoc(params: {
     currentRoleAndCompanyArabic: null,
     coursesAndCertificationsArabic: null,
     careerHistoryWithPeriodsArabic: null,
-    cvStoragePath: `cvs/${params.candidateId}/${params.fileName}`.slice(0, 500),
+    r2Key: params.r2Key.slice(0, 500),
+    fileUrl: params.fileUrl.slice(0, 1000),
+    fileType: params.fileType.slice(0, 100),
+    department: params.department.slice(0, 100),
+    cvStoragePath: params.r2Key.slice(0, 500),
     cvOriginalFileName: params.fileName.slice(0, 255),
-    cvMimeType: params.mimeType.slice(0, 100),
+    cvMimeType: params.fileType.slice(0, 100),
     fileName: params.fileName.slice(0, 255),
-    mimeType: params.mimeType.slice(0, 100),
-    totalChunks: chunksCount,
-    cvBase64Data: params.base64,
+    mimeType: params.fileType.slice(0, 100),
+    totalChunks: 0,
     extractionStatus: 'pending',
     extractionConfidence: null,
     extractionErrorMessage: null,
@@ -188,8 +197,12 @@ function pendingRecordToQueueItem(rec: Candidate, isAr: boolean): UploadQueueIte
     candidateId,
     fileName: rec.fileName || rec.cvOriginalFileName || rec.fullName || 'CV.pdf',
     fileSize: 0,
-    mimeType: rec.mimeType || rec.cvMimeType || 'application/pdf',
+    mimeType: rec.fileType || rec.mimeType || rec.cvMimeType || 'application/pdf',
     totalChunks: typeof rec.totalChunks === 'number' ? rec.totalChunks : 0,
+    r2Key: rec.r2Key || null,
+    fileUrl: rec.fileUrl || null,
+    fileType: rec.fileType || rec.mimeType || rec.cvMimeType || null,
+    department: rec.department || rec.category || null,
     cloudStatus: 'saved',
     status: rec.extractionStatus === 'failed' ? 'failed' : 'queued',
     errorMessage: rec.extractionErrorMessage || undefined,
@@ -253,7 +266,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [currentUser?.uid]);
 
-  // Sync Firebase-persisted pending/failed uploads into the active queue (survives refresh & cross-device login)
+  // Sync Firestore-persisted pending/failed uploads into the active queue (survives refresh & cross-device login)
   useEffect(() => {
     if (!currentUser) return;
 
@@ -275,11 +288,14 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           existing.cloudStatus === 'saved' &&
           !inFlightExtractIdsRef.current.has(cid)
         ) {
-          // Keep cloud status & error message aligned with Firestore
           const idx = merged.findIndex(m => m.candidateId === cid);
           if (idx >= 0) {
             merged[idx] = {
               ...merged[idx],
+              r2Key: rec.r2Key ?? merged[idx].r2Key,
+              fileUrl: rec.fileUrl ?? merged[idx].fileUrl,
+              fileType: rec.fileType ?? merged[idx].fileType,
+              department: rec.department ?? merged[idx].department,
               totalChunks:
                 typeof rec.totalChunks === 'number' ? rec.totalChunks : merged[idx].totalChunks,
               createdAt: rec.createdAt || merged[idx].createdAt,
@@ -288,7 +304,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      // Drop stale cloud-only items that were deleted remotely (never drop locally saving, processing, or completed items)
+      // Drop stale cloud-only items deleted remotely (never drop locally saving, processing, or completed items)
       const cleaned = merged.filter(item => {
         if (item.status === 'completed') return !dismissedCompletedIdsRef.current.has(item.candidateId);
         if (item.status === 'processing') return true;
@@ -315,7 +331,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [selectedCategory, isAr]);
 
-  // Background pool that immediately persists newly added files to Firebase Firestore (`candidates` + `candidateFiles`)
+  // Background pool that immediately uploads newly added files to Cloudflare R2
+  // and stores lightweight metadata (`r2Key`, `fileUrl`, `fileName`, `fileType`, `department`) in Firestore.
   const drainCloudSaveQueue = useCallback(async () => {
     if (savingLockRef.current) return;
     savingLockRef.current = true;
@@ -326,12 +343,21 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!item || !item.file || item.cloudStatus === 'saved') return;
 
       try {
-        const base64 = await fileToBase64(item.file);
-        const pendingDoc = buildPendingCandidateDoc({
-          candidateId: item.candidateId,
+        const departmentKey = item.targetCategory || selectedCategory || 'technical_office';
+        const uploadResult = await uploadCvToR2({
+          file: item.file,
           fileName: item.fileName,
           mimeType: item.mimeType,
-          base64,
+          department: departmentKey,
+        });
+
+        const pendingDoc = buildPendingCandidateDoc({
+          candidateId: item.candidateId,
+          fileName: uploadResult.fileName,
+          fileType: uploadResult.fileType,
+          r2Key: uploadResult.r2Key,
+          fileUrl: uploadResult.fileUrl,
+          department: uploadResult.department,
           createdAt: item.createdAt,
           targetJobId: item.targetJobId,
           targetJobTitle: item.targetJobTitle,
@@ -349,7 +375,12 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   ...q,
                   cloudStatus: 'saved' as const,
                   cloudErrorMessage: undefined,
-                  totalChunks: saved.totalChunks ?? pendingDoc.totalChunks ?? 0,
+                  r2Key: uploadResult.r2Key,
+                  fileUrl: uploadResult.fileUrl,
+                  fileType: uploadResult.fileType,
+                  department: uploadResult.department,
+                  fileName: uploadResult.fileName,
+                  totalChunks: saved.totalChunks ?? 0,
                   createdAt: saved.createdAt || q.createdAt,
                 }
               : q
@@ -358,7 +389,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return next;
         });
       } catch (err: any) {
-        console.error(`Failed to save ${item.fileName} to Firebase:`, err);
+        console.error(`Failed to upload ${item.fileName} to Cloudflare R2:`, err);
         setQueue(prev => {
           const next = prev.map(q =>
             q.candidateId === candidateId
@@ -368,8 +399,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   cloudErrorMessage:
                     err?.message ||
                     (isAr
-                      ? 'تعذر الحفظ المبدئي في Firebase — سيتم المحاولة مجدداً عند الاستخراج'
-                      : 'Initial cloud save failed — will retry during extraction'),
+                      ? 'تعذر الرفع إلى Cloudflare R2 — سيتم المحاولة مجدداً عند الاستخراج'
+                      : 'Cloudflare R2 upload failed — will retry during extraction'),
                 }
               : q
           );
@@ -395,7 +426,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       savingLockRef.current = false;
       setIsSavingToCloud(false);
     }
-  }, [currentUser?.email, currentUser?.uid, isAr, saveCandidate]);
+  }, [currentUser?.email, currentUser?.uid, isAr, saveCandidate, selectedCategory]);
 
   const addFilesToQueue = useCallback(
     (files: FileList | File[]) => {
@@ -462,6 +493,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fileSize: file.size,
           mimeType: file.type || (ext && extMimeMap[ext]) || 'application/octet-stream',
           totalChunks: 0,
+          department: defaultTarget.targetCategory,
           cloudStatus: 'saving',
           status: 'queued',
           progress: 0,
@@ -506,6 +538,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           {
             ...existing,
             category: targetCategory,
+            department: targetCategory,
             appliedJobId: null,
             appliedJobTitle: targetJobTitle.slice(0, 150),
             updatedAt: new Date().toISOString(),
@@ -527,7 +560,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const next = prev.map(q => {
         if (q.status === 'queued') {
           affectedIds.push(q.candidateId);
-          return { ...q, ...defaultTarget };
+          return { ...q, ...defaultTarget, department: defaultTarget.targetCategory };
         }
         return q;
       });
@@ -535,7 +568,6 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return next;
     });
 
-    // Update already-saved pending Firestore records in small parallel batches
     const pendingToUpdate = [...affectedIds];
     const worker = async () => {
       while (pendingToUpdate.length > 0) {
@@ -567,6 +599,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 targetJobTitle,
                 targetJobDepartment: targetJobTitle,
                 targetCategory: catId,
+                department: catId,
               }
             : item
         );
@@ -585,7 +618,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (inFlightExtractIdsRef.current.has(candidateId)) return;
       inFlightExtractIdsRef.current.add(candidateId);
 
-      // Wait briefly if this specific item is still finishing its initial Firebase chunk upload
+      // Wait briefly if this specific item is still finishing its initial R2 upload
       for (let waitAttempt = 0; waitAttempt < 30; waitAttempt++) {
         const live = queueRef.current.find(q => q.candidateId === candidateId);
         if (!live || live.cloudStatus !== 'saving') break;
@@ -605,14 +638,53 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
 
       try {
-        // Prefer local in-memory File handle (0 Firestore read); otherwise assemble directly from Firebase `candidateFiles`!
+        const existingRecord = allRecordsRef.current.find(
+          c => c.id === candidateId || c.candidateId === candidateId
+        );
+
+        let r2Key = latestItem.r2Key || existingRecord?.r2Key || null;
+        let fileUrl = latestItem.fileUrl || existingRecord?.fileUrl || null;
+        let fileType =
+          latestItem.fileType ||
+          existingRecord?.fileType ||
+          latestItem.mimeType ||
+          existingRecord?.mimeType ||
+          'application/pdf';
+        let department =
+          latestItem.department ||
+          existingRecord?.department ||
+          latestItem.targetCategory ||
+          existingRecord?.category ||
+          selectedCategory;
+        let resolvedFileName = latestItem.fileName;
+
+        // If initial R2 upload failed earlier and we still hold the File handle, retry uploading to R2
+        if (!r2Key && latestItem.file) {
+          try {
+            const uploaded = await uploadCvToR2({
+              file: latestItem.file,
+              fileName: latestItem.fileName,
+              mimeType: latestItem.mimeType,
+              department,
+            });
+            r2Key = uploaded.r2Key;
+            fileUrl = uploaded.fileUrl;
+            fileType = uploaded.fileType;
+            department = uploaded.department;
+            resolvedFileName = uploaded.fileName;
+          } catch (r2RetryErr) {
+            console.warn('R2 upload retry failed during extraction:', r2RetryErr);
+          }
+        }
+
+        // Prefer local in-memory File handle (0 network round-trip);
+        // otherwise fetch from Cloudflare R2 (or fall back to legacy Firestore chunks for older records).
         let base64: string | null = null;
         if (latestItem.file) {
           base64 = await fileToBase64(latestItem.file);
+        } else if (r2Key) {
+          base64 = await fetchCvBase64FromR2(r2Key, fileType);
         } else {
-          const existingRecord = allRecordsRef.current.find(
-            c => c.id === candidateId || c.candidateId === candidateId
-          );
           base64 = await fetchCandidateCvBase64({
             id: candidateId,
             candidateId,
@@ -624,8 +696,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!base64) {
           throw new Error(
             isAr
-              ? 'تعذر العثور على ملف السيرة الذاتية الأصلي في Firebase.'
-              : 'Original CV file could not be retrieved from Firebase.'
+              ? 'تعذر العثور على ملف السيرة الذاتية الأصلي في Cloudflare R2.'
+              : 'Original CV file could not be retrieved from Cloudflare R2.'
           );
         }
 
@@ -649,8 +721,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 fileBase64: base64,
-                mimeType: latestItem.mimeType,
-                fileName: latestItem.fileName,
+                mimeType: fileType,
+                fileName: resolvedFileName,
                 targetJobTitle: latestItem.targetJobTitle || undefined,
                 targetJobDepartment: latestItem.targetJobDepartment || undefined,
               }),
@@ -708,13 +780,6 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         const data: ExtractionResultJSON = resData.data;
 
-        const existingRecord = allRecordsRef.current.find(
-          c => c.id === candidateId || c.candidateId === candidateId
-        );
-        const alreadySavedChunks =
-          latestItem.cloudStatus === 'saved' &&
-          ((existingRecord?.totalChunks ?? latestItem.totalChunks) > 0);
-
         const assignedJobId = latestItem.targetJobId || existingRecord?.appliedJobId || null;
         const assignedJobTitle = (
           latestItem.targetJobTitle ||
@@ -728,13 +793,12 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           detectCandidateCategory(data as any);
 
         const resolvedFullName = (
-          data.fullName ||
-          derivePlaceholderNameFromFile(latestItem.fileName)
+          data.fullName || derivePlaceholderNameFromFile(resolvedFileName)
         ).slice(0, 200);
         const originalCreatedAt = existingRecord?.createdAt || latestItem.createdAt;
-        const resolvedChunksCount = alreadySavedChunks
-          ? existingRecord?.totalChunks ?? latestItem.totalChunks
-          : Math.ceil(base64.length / 700_000);
+        const preservedLegacyChunks = r2Key
+          ? 0
+          : existingRecord?.totalChunks ?? latestItem.totalChunks ?? 0;
 
         const completedCandidate: Candidate = {
           id: candidateId,
@@ -773,15 +837,20 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           currentRoleAndCompanyArabic: data.currentRoleAndCompanyArabic || null,
           coursesAndCertificationsArabic: data.coursesAndCertificationsArabic || null,
           careerHistoryWithPeriodsArabic: data.careerHistoryWithPeriodsArabic || null,
-          cvStoragePath: `cvs/${candidateId}/${latestItem.fileName}`.slice(0, 500),
-          cvOriginalFileName: latestItem.fileName.slice(0, 255),
-          cvMimeType: latestItem.mimeType.slice(0, 100),
-          fileName: latestItem.fileName.slice(0, 255),
-          mimeType: latestItem.mimeType.slice(0, 100),
-          totalChunks: resolvedChunksCount,
+          r2Key: r2Key ? r2Key.slice(0, 500) : null,
+          fileUrl: fileUrl ? fileUrl.slice(0, 1000) : null,
+          fileType: fileType.slice(0, 100),
+          department: department.slice(0, 100),
+          cvStoragePath: (r2Key || existingRecord?.cvStoragePath || `hr/cvs/${department}/${resolvedFileName}`).slice(
+            0,
+            500
+          ),
+          cvOriginalFileName: resolvedFileName.slice(0, 255),
+          cvMimeType: fileType.slice(0, 100),
+          fileName: resolvedFileName.slice(0, 255),
+          mimeType: fileType.slice(0, 100),
+          totalChunks: preservedLegacyChunks,
           cvTextExcerpt: data.evidenceSummary,
-          // Only transmit chunks if initial cloud save didn't store them yet
-          cvBase64Data: alreadySavedChunks ? undefined : base64,
           extractionStatus: 'completed',
           extractionConfidence: data.extractionConfidence || 90,
           extractionErrorMessage: null,
@@ -807,11 +876,16 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             q.candidateId === candidateId
               ? {
                   ...q,
-                  cloudStatus: 'saved' as const,
+                  cloudStatus: r2Key ? ('saved' as const) : q.cloudStatus,
+                  cloudErrorMessage: r2Key ? undefined : q.cloudErrorMessage,
+                  r2Key: savedCandidate.r2Key ?? r2Key,
+                  fileUrl: savedCandidate.fileUrl ?? fileUrl,
+                  fileType: savedCandidate.fileType ?? fileType,
+                  department: savedCandidate.department ?? department,
                   status: 'completed' as const,
                   progress: 100,
                   errorMessage: undefined,
-                  totalChunks: savedCandidate.totalChunks ?? resolvedChunksCount,
+                  totalChunks: savedCandidate.totalChunks ?? preservedLegacyChunks,
                   extractedCandidate: savedCandidate,
                   extractedCandidateName: savedCandidate.fullName,
                   extractedAppliedJobTitle: savedCandidate.appliedJobTitle || undefined,
@@ -825,7 +899,6 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const errMsg = (err?.message || 'Extraction failed').slice(0, 800);
         console.error(`Failed to process ${latestItem.fileName}:`, err);
 
-        // Persist failure status to the existing Firebase pending record so it can be retried later from any session
         const existingRecord = allRecordsRef.current.find(
           c => c.id === candidateId || c.candidateId === candidateId
         );
@@ -863,7 +936,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         inFlightExtractIdsRef.current.delete(candidateId);
       }
     },
-    [currentUser?.email, currentUser?.uid, isAr, saveCandidate]
+    [currentUser?.email, currentUser?.uid, isAr, saveCandidate, selectedCategory]
   );
 
   const runBatch = useCallback(
@@ -935,7 +1008,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Unextracted item: remove locally and delete from Firebase if saved
+      // Unextracted item: remove locally and delete from R2 + Firestore if saved
       setQueue(prev => {
         const next = prev.filter(item => item.candidateId !== target.candidateId);
         queueRef.current = next;

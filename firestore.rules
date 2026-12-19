@@ -156,6 +156,7 @@ service cloud.firestore {
           'certifications', 'languages', 'currentSalary', 'expectedSalary', 'noticePeriod',
           'fullNameArabic', 'totalExperienceFormattedArabic', 'qualificationAndUniversityArabic',
           'currentRoleAndCompanyArabic', 'coursesAndCertificationsArabic', 'careerHistoryWithPeriodsArabic',
+          'r2Key', 'fileUrl', 'fileType', 'department',
           'cvStoragePath', 'cvOriginalFileName', 'cvMimeType', 'fileName', 'mimeType', 'totalChunks',
           'cvBase64Data', 'cvTextExcerpt',
           'extractionStatus', 'extractionConfidence', 'extractionErrorMessage', 'missingFields',
@@ -176,6 +177,10 @@ service cloud.firestore {
         && data.createdAt.size() <= 50
         && data.updatedAt is string
         && data.updatedAt.size() <= 50
+        && (!('r2Key' in data) || data.r2Key == null || (data.r2Key is string && data.r2Key.size() <= 500))
+        && (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 1000))
+        && (!('fileType' in data) || data.fileType == null || (data.fileType is string && data.fileType.size() <= 100))
+        && (!('department' in data) || data.department == null || (data.department is string && data.department.size() <= 100))
         && (!('fileName' in data) || data.fileName == null || (data.fileName is string && data.fileName.size() <= 255))
         && (!('mimeType' in data) || data.mimeType == null || (data.mimeType is string && data.mimeType.size() <= 100))
         && (!('totalChunks' in data) || (data.totalChunks is int && data.totalChunks >= 0 && data.totalChunks <= 100))

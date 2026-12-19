@@ -79,8 +79,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     uploadedBreakdownParts.length > 0
       ? uploadedBreakdownParts.join(' · ')
       : isAr
-      ? 'إجمالي الملفات المحفوظة في Firebase'
-      : 'Total CVs saved in Firebase';
+      ? 'إجمالي الملفات المحفوظة في Cloudflare R2'
+      : 'Total CVs saved in Cloudflare R2';
 
   const countByStatus: Record<RecruitmentStatus, number> = {
     'New Application': candidates.filter(c => c.recruitmentStatus === 'New Application').length,
@@ -277,11 +277,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       : 'Extracting uploaded CVs in background (1 file at a time)'
                     : isSavingToCloud
                     ? isAr
-                      ? `جارٍ حفظ السير الذاتية في Firebase (${savedInCloudPendingCount}/${unextractedInQueueCount})`
-                      : `Saving uploaded CVs to Firebase (${savedInCloudPendingCount}/${unextractedInQueueCount})`
+                      ? `جارٍ حفظ السير الذاتية في Cloudflare R2 (${savedInCloudPendingCount}/${unextractedInQueueCount})`
+                      : `Saving uploaded CVs to Cloudflare R2 (${savedInCloudPendingCount}/${unextractedInQueueCount})`
                     : isAr
-                    ? 'سير ذاتية محفوظة في Firebase بانتظار استكمال الاستخراج'
-                    : 'Uploaded CVs saved in Firebase awaiting extraction'}
+                    ? 'سير ذاتية محفوظة في Cloudflare R2 بانتظار استكمال الاستخراج'
+                    : 'Uploaded CVs saved in Cloudflare R2 awaiting extraction'}
                 </h2>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
                   <span>

@@ -157,8 +157,8 @@ export const UploadCenterView: React.FC = () => {
 
           <div className="text-xs text-slate-500 dark:text-slate-400 max-w-sm md:text-end leading-relaxed">
             {isAr
-              ? 'يُحفظ كل ملف فوراً في Firebase عند اختياره، ويبقى ظاهراً هنا وفي لوحة التحكم فقط حتى يكتمل استخراجه وينتقل تلقائياً لقاعدة المرشحين.'
-              : 'Every CV is saved immediately to Firebase upon selection and remains visible only here and on the Dashboard until AI extraction completes.'}
+              ? 'يُحفظ كل ملف فوراً في Cloudflare R2 عند اختياره'
+              : 'Every file is saved immediately to Cloudflare R2 upon selection.'}
           </div>
         </div>
       </div>
@@ -289,7 +289,7 @@ export const UploadCenterView: React.FC = () => {
         </h3>
         <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
           <span className="text-amber-800 dark:text-amber-300 font-semibold">
-            سيتم حفظ الملفات فوراً في Firebase تحت قسم: «
+            سيتم حفظ الملفات فوراً في Cloudflare R2 تحت قسم: «
             {CATEGORIES_CONFIG.find(c => c.id === selectedCategory)?.titleAr}»
           </span>
         </p>
@@ -313,9 +313,9 @@ export const UploadCenterView: React.FC = () => {
                 الانتظار
                 {failedCount > 0 ? ` · ${failedCount} فشل` : ''}
                 {isSavingToCloud && savingToCloudCount > 0
-                  ? ` · جارٍ حفظ ${savingToCloudCount} في Firebase`
+                  ? ` · جارٍ حفظ ${savingToCloudCount} في Cloudflare R2`
                   : savedInCloudPendingCount > 0
-                  ? ` · ${savedInCloudPendingCount} محفوظ في Firebase`
+                  ? ` · ${savedInCloudPendingCount} محفوظ في Cloudflare R2`
                   : ''}
               </p>
             </div>
@@ -380,7 +380,7 @@ export const UploadCenterView: React.FC = () => {
                     type="button"
                     onClick={() => setConfirmClearPending(true)}
                     className="p-2 rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors"
-                    title={isAr ? 'حذف الملفات غير المستخرجة من Firebase' : 'Delete unextracted files from Firebase'}
+                    title={isAr ? 'حذف الملفات غير المستخرجة من Cloudflare R2 وقاعدة البيانات' : 'Delete unextracted files from Cloudflare R2 and database'}
                   >
                     <Trash2 className="w-5 h-5" />
                   </button>
@@ -440,16 +440,16 @@ export const UploadCenterView: React.FC = () => {
                         {item.cloudStatus === 'saving' ? (
                           <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-semibold">
                             <RefreshCw className="w-3 h-3 animate-spin" />
-                            {isAr ? 'جارٍ الحفظ في Firebase...' : 'Saving to Firebase...'}
+                            {isAr ? 'جارٍ الحفظ في Cloudflare R2...' : 'Saving to Cloudflare R2...'}
                           </span>
                         ) : item.cloudStatus === 'saved' ? (
                           <span className="inline-flex items-center gap-1 text-teal-600 dark:text-teal-400 font-semibold">
                             <Cloud className="w-3 h-3" />
-                            {isAr ? 'محفوظ في Firebase' : 'Saved in Firebase'}
+                            {isAr ? 'محفوظ في Cloudflare R2' : 'Saved in Cloudflare R2'}
                           </span>
                         ) : (
                           <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                            {isAr ? 'بانتظار الحفظ السحابي' : 'Pending cloud save'}
+                            {isAr ? 'بانتظار الرفع إلى R2' : 'Pending R2 upload'}
                           </span>
                         )}
                         {savedName && (
@@ -536,8 +536,8 @@ export const UploadCenterView: React.FC = () => {
                             ? 'إخفاء من القائمة (المرشح محفوظ بقاعدة البيانات)'
                             : 'Hide from queue (candidate stays saved)'
                           : isAr
-                          ? 'حذف الملف غير المستخرج من Firebase'
-                          : 'Delete unextracted file from Firebase'
+                          ? 'حذف الملف غير المستخرج من Cloudflare R2'
+                          : 'Delete unextracted file from Cloudflare R2'
                       }
                     >
                       <Trash2 className="w-4 h-4" />

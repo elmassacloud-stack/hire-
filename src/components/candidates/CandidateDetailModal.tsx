@@ -42,6 +42,7 @@ import {
 import { Candidate, RecruitmentStatus, CandidateCategory, InterviewQuestionsGuide } from '../../types';
 import { InterviewQuestionsSection } from './InterviewQuestionsSection';
 import { fetchCandidateCvBase64, base64ToBlob } from '../../services/firestoreService';
+import { fetchCvBlobFromR2 } from '../../services/r2Service';
 import { detectCandidateCategory, getCategoryTitle, CATEGORIES_CONFIG } from '../../utils/categoryClassifier';
 import {
   EXECUTIVE_RESUME_ANALYSIS_COLUMNS,
@@ -127,8 +128,8 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
   const [exportError, setExportError] = useState<string | null>(null);
   const [arabicReportViewMode, setArabicReportViewMode] = useState<'cards' | 'table'>('table');
 
-  // On-demand chunked CV fetching / viewing / downloading state
-  const [cachedCvBase64, setCachedCvBase64] = useState<string | null>(null);
+  // On-demand CV fetching (Cloudflare R2 primary, legacy Firestore chunks fallback)
+  const [cachedCvBlob, setCachedCvBlob] = useState<Blob | null>(null);
   const [isLoadingViewCv, setIsLoadingViewCv] = useState(false);
   const [isLoadingDownloadCv, setIsLoadingDownloadCv] = useState(false);
   const [cvPreviewUrl, setCvPreviewUrl] = useState<string | null>(null);
@@ -153,7 +154,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
   };
 
   useEffect(() => {
-    setCachedCvBase64(null);
+    setCachedCvBlob(null);
     revokeActivePreviewUrl();
     setCvPreviewUrl(null);
     setFormData(candidate);
@@ -395,18 +396,29 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
     }
   };
 
-  const resolveCvBase64 = async (): Promise<string | null> => {
-    if (cachedCvBase64) return cachedCvBase64;
-    const assembled = await fetchCandidateCvBase64(candidate);
-    if (assembled) {
-      setCachedCvBase64(assembled);
-    }
-    return assembled;
-  };
-
   const resolvedFileName =
     candidate.fileName || candidate.cvOriginalFileName || `${candidate.fullName}_CV.pdf`;
-  const resolvedMimeType = candidate.mimeType || candidate.cvMimeType || 'application/pdf';
+  const resolvedMimeType =
+    candidate.fileType || candidate.mimeType || candidate.cvMimeType || 'application/pdf';
+
+  const resolveCvBlob = async (): Promise<Blob | null> => {
+    if (cachedCvBlob) return cachedCvBlob;
+
+    if (candidate.r2Key) {
+      const { blob } = await fetchCvBlobFromR2(candidate.r2Key, resolvedMimeType);
+      setCachedCvBlob(blob);
+      return blob;
+    }
+
+    // Legacy fallback for older candidates stored in Firestore chunks
+    const assembled = await fetchCandidateCvBase64(candidate);
+    if (assembled) {
+      const blob = base64ToBlob(assembled, resolvedMimeType);
+      setCachedCvBlob(blob);
+      return blob;
+    }
+    return null;
+  };
 
   const buildFallbackSummaryBlob = () => {
     const content = `ALMASA CONTRACTING CV ARCHIVE\n============================\nCandidate: ${candidate.fullName}\nEmail: ${candidate.email || '-'}\nPhone: ${candidate.phone || '-'}\nCurrent Position: ${candidate.currentJobTitle || '-'}\nExperience: ${candidate.totalExperienceYears ?? '-'} years\n\nSummary Excerpt:\n${candidate.cvTextExcerpt || 'No original binary CV file was uploaded for this record.'}`;
@@ -417,10 +429,8 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
     setExportError(null);
     setIsLoadingViewCv(true);
     try {
-      const base64Data = await resolveCvBase64();
-      const blob = base64Data
-        ? base64ToBlob(base64Data, resolvedMimeType)
-        : buildFallbackSummaryBlob();
+      const loadedBlob = await resolveCvBlob();
+      const blob = loadedBlob || buildFallbackSummaryBlob();
       const blobUrl = URL.createObjectURL(blob);
 
       revokeActivePreviewUrl();
@@ -428,13 +438,13 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
       setCvPreviewMime(blob.type || resolvedMimeType);
       setCvPreviewUrl(blobUrl);
     } catch (err: any) {
-      console.error('Failed to load CV chunks:', err);
+      console.error('Failed to load CV file:', err);
       const specificMsg = err instanceof Error && err.message ? err.message : null;
       setExportError(
         specificMsg ||
           (language === 'ar'
-            ? 'فشل تحميل السيرة الذاتية من قاعدة البيانات. يرجى المحاولة مرة أخرى.'
-            : 'Failed to load CV file chunks from Firestore. Please try again.')
+            ? 'فشل تحميل السيرة الذاتية من Cloudflare R2. يرجى المحاولة مرة أخرى.'
+            : 'Failed to load CV file from Cloudflare R2. Please try again.')
       );
     } finally {
       setIsLoadingViewCv(false);
@@ -450,10 +460,9 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
     setExportError(null);
     setIsLoadingDownloadCv(true);
     try {
-      const base64Data = await resolveCvBase64();
-      if (base64Data) {
-        const blob = base64ToBlob(base64Data, resolvedMimeType);
-        const blobUrl = URL.createObjectURL(blob);
+      const loadedBlob = await resolveCvBlob();
+      if (loadedBlob) {
+        const blobUrl = URL.createObjectURL(loadedBlob);
         const link = document.createElement('a');
         link.href = blobUrl;
         link.download = resolvedFileName;
@@ -477,13 +486,13 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
         setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
       }
     } catch (err: any) {
-      console.error('Failed to download CV chunks:', err);
+      console.error('Failed to download CV file:', err);
       const specificMsg = err instanceof Error && err.message ? err.message : null;
       setExportError(
         specificMsg ||
           (language === 'ar'
-            ? 'فشل تنزيل السيرة الذاتية من قاعدة البيانات. يرجى المحاولة مرة أخرى.'
-            : 'Failed to download CV file chunks from Firestore. Please try again.')
+            ? 'فشل تنزيل السيرة الذاتية من Cloudflare R2. يرجى المحاولة مرة أخرى.'
+            : 'Failed to download CV file from Cloudflare R2. Please try again.')
       );
     } finally {
       setIsLoadingDownloadCv(false);
@@ -1741,10 +1750,16 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-4 h-4 text-[#8CCCF0] shrink-0" />
                 <span className="text-xs sm:text-sm font-bold truncate">{resolvedFileName}</span>
-                {typeof candidate.totalChunks === 'number' && candidate.totalChunks > 0 && (
+                {candidate.r2Key ? (
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-sky-200 font-mono shrink-0">
-                    {candidate.totalChunks} {language === 'ar' ? 'أجزاء' : 'chunks'}
+                    R2
                   </span>
+                ) : (
+                  typeof candidate.totalChunks === 'number' && candidate.totalChunks > 0 && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-sky-200 font-mono shrink-0">
+                      {candidate.totalChunks} {language === 'ar' ? 'أجزاء' : 'chunks'}
+                    </span>
+                  )
                 )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
