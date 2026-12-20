@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import { Candidate, CandidateCategory, JobVacancy, CandidateMatch, AuditLog, RecruitmentStatus, FilterCriteria, RecentSearchItem } from '../types';
-import { detectCandidateCategory } from '../utils/categoryClassifier';
+import { CATEGORIES_CONFIG, detectCandidateCategory } from '../utils/categoryClassifier';
 import {
   fetchCandidates,
   saveCandidateToFirestore,
@@ -144,7 +144,10 @@ interface RecruitmentContextType {
   logRecentSearch: (query: string, criteria: FilterCriteria) => void;
 
   // Candidate Operations
-  saveCandidate: (candidate: Candidate, options?: { silent?: boolean }) => Promise<Candidate>;
+  saveCandidate: (
+    candidate: Candidate,
+    options?: { silent?: boolean; skipAuditLog?: boolean }
+  ) => Promise<Candidate>;
   deleteCandidate: (candidateId: string, options?: { silent?: boolean }) => Promise<void>;
   bulkDeleteCandidates: (candidateIds: string[]) => Promise<void>;
   updateCandidateStatus: (
@@ -440,13 +443,26 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Filtered and Searched Candidates
   const filteredCandidates = useMemo(() => {
     const matched = candidates.filter(cand => {
-      // Free-text search (bilingual Arabic & English with normalization)
+      // Free-text search (bilingual Arabic & English with unified normalization, 100% in-memory)
       if (searchQuery.trim()) {
         const queryNorm = normalizeArabicText(searchQuery);
         const queryLower = searchQuery.toLowerCase().trim();
 
-        // Translated Arabic representations
+        const catMeta = CATEGORIES_CONFIG.find(c => c.id === (cand.category || detectCandidateCategory(cand)));
+        const catTitlesNorm = catMeta
+          ? normalizeArabicText(`${catMeta.titleAr} ${catMeta.titleEn} ${catMeta.id}`)
+          : '';
+
+        // Bilingual name & keyword fields (new + legacy fallback)
         const arNameNorm = normalizeArabicText(formatArabicCandidateName(cand));
+        const explicitArNorm = normalizeArabicText(cand.fullNameAr || cand.fullNameArabic || '');
+        const explicitEnNorm = normalizeArabicText(cand.fullNameEn || '');
+        const rawNameNorm = normalizeArabicText(cand.fullName || '');
+        const searchKeywordsNorm = normalizeArabicText((cand.searchKeywords || []).join(' '));
+        const departmentNorm = normalizeArabicText(cand.department || '');
+        const fileNameNorm = normalizeArabicText(`${cand.fileName || ''} ${cand.cvOriginalFileName || ''}`);
+
+        // Translated Arabic representations
         const arRoleNorm = normalizeArabicText(translateArabicRole(cand.currentJobTitle));
         const arAppliedRoleNorm = normalizeArabicText(translateArabicRole(cand.appliedJobTitle));
         const arCompanyNorm = normalizeArabicText(translateArabicCompany(cand.currentCompany));
@@ -454,52 +470,50 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const arGradeNorm = normalizeArabicText(translateArabicGrade(cand.graduationGrade));
         const arStatusNorm = normalizeArabicText(formatArabicRecruitmentStatus(cand.recruitmentStatus));
 
-        // Raw fields normalized for Arabic script
-        const rawNameNorm = normalizeArabicText(cand.fullName || '');
+        // Raw fields normalized for Arabic/English matching
         const rawCompanyNorm = normalizeArabicText(cand.currentCompany || '');
         const rawRoleNorm = normalizeArabicText(cand.currentJobTitle || '');
         const rawAppliedNorm = normalizeArabicText(cand.appliedJobTitle || '');
         const rawLocationNorm = normalizeArabicText(cand.currentLocation || '');
-
-        const skillsStr = (cand.technicalSkills || []).join(' ').toLowerCase();
-        const softwareStr = (cand.softwareSkills || []).join(' ').toLowerCase();
-        const companiesStr = (cand.previousCompanies || []).join(' ').toLowerCase();
-        const projectsStr = (cand.projectExperience || [])
-          .map(p => `${p.projectName || ''} ${p.clientOrLocation || ''} ${p.role || ''} ${p.description || ''}`)
-          .join(' ')
-          .toLowerCase();
-        const certsStr = (cand.certifications || []).join(' ').toLowerCase();
+        const skillsNorm = normalizeArabicText((cand.technicalSkills || []).join(' '));
+        const softwareNorm = normalizeArabicText((cand.softwareSkills || []).join(' '));
+        const companiesNorm = normalizeArabicText((cand.previousCompanies || []).join(' '));
+        const projectsNorm = normalizeArabicText(
+          (cand.projectExperience || [])
+            .map(p => `${p.projectName || ''} ${p.clientOrLocation || ''} ${p.role || ''} ${p.description || ''}`)
+            .join(' ')
+        );
+        const certsNorm = normalizeArabicText((cand.certifications || []).join(' '));
 
         const matchesQuery =
           arNameNorm.includes(queryNorm) ||
+          explicitArNorm.includes(queryNorm) ||
+          explicitEnNorm.includes(queryNorm) ||
+          rawNameNorm.includes(queryNorm) ||
+          searchKeywordsNorm.includes(queryNorm) ||
+          departmentNorm.includes(queryNorm) ||
+          catTitlesNorm.includes(queryNorm) ||
+          fileNameNorm.includes(queryNorm) ||
           arRoleNorm.includes(queryNorm) ||
           arAppliedRoleNorm.includes(queryNorm) ||
           arCompanyNorm.includes(queryNorm) ||
           arLocationNorm.includes(queryNorm) ||
           arGradeNorm.includes(queryNorm) ||
           arStatusNorm.includes(queryNorm) ||
-          rawNameNorm.includes(queryNorm) ||
           rawCompanyNorm.includes(queryNorm) ||
           rawRoleNorm.includes(queryNorm) ||
           rawAppliedNorm.includes(queryNorm) ||
           rawLocationNorm.includes(queryNorm) ||
           normalizeArabicText(cand.university || '').includes(queryNorm) ||
           normalizeArabicText(cand.interviewerName || '').includes(queryNorm) ||
-          normalizeArabicText(projectsStr).includes(queryNorm) ||
-          (cand.fullName || '').toLowerCase().includes(queryLower) ||
+          skillsNorm.includes(queryNorm) ||
+          softwareNorm.includes(queryNorm) ||
+          companiesNorm.includes(queryNorm) ||
+          projectsNorm.includes(queryNorm) ||
+          certsNorm.includes(queryNorm) ||
           (cand.email || '').toLowerCase().includes(queryLower) ||
           (cand.phone || '').toLowerCase().includes(queryLower) ||
-          (cand.currentJobTitle || '').toLowerCase().includes(queryLower) ||
-          (cand.appliedJobTitle || '').toLowerCase().includes(queryLower) ||
-          (cand.currentCompany || '').toLowerCase().includes(queryLower) ||
-          (cand.university || '').toLowerCase().includes(queryLower) ||
-          (cand.graduationYear || '').toLowerCase().includes(queryLower) ||
-          (cand.interviewerName || '').toLowerCase().includes(queryLower) ||
-          skillsStr.includes(queryLower) ||
-          softwareStr.includes(queryLower) ||
-          companiesStr.includes(queryLower) ||
-          projectsStr.includes(queryLower) ||
-          certsStr.includes(queryLower);
+          (cand.graduationYear || '').toLowerCase().includes(queryLower);
 
         if (!matchesQuery) return false;
       }
@@ -726,7 +740,7 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Operations
   const saveCandidate = async (
     candidate: Candidate,
-    options?: { silent?: boolean }
+    options?: { silent?: boolean; skipAuditLog?: boolean }
   ): Promise<Candidate> => {
     const existing = allCandidateRecords.find(
       c => c.id === candidate.id || c.candidateId === candidate.candidateId
@@ -736,7 +750,8 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
       savedCandidate = await saveCandidateToFirestore(
         candidate,
         undefined,
-        existing?.totalChunks
+        existing?.totalChunks,
+        { skipAuditLog: options?.skipAuditLog }
       );
     } catch (err) {
       console.error('Firestore write failed:', err);
@@ -772,59 +787,73 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const target = allCandidateRecords.find(
       c => c.id === candidateId || c.candidateId === candidateId
     );
-    if (target?.r2Key) {
-      try {
-        await deleteCvFromR2(target.r2Key);
-      } catch (r2Err) {
-        console.warn('Error deleting CV file from Cloudflare R2:', r2Err);
-      }
-    }
-    try {
-      await deleteCandidateFromFirestore(candidateId, target?.totalChunks);
-    } catch (err) {
-      console.warn('Error deleting candidate from Firestore:', err);
-    }
+    const totalChunks = typeof target?.totalChunks === 'number' ? target.totalChunks : 0;
+
+    // Delete from Firestore FIRST and propagate any real error (permission, quota, timeout)
+    await deleteCandidateFromFirestore(candidateId, totalChunks);
+
     setAllCandidateRecords(prev =>
       prev.filter(c => c.id !== candidateId && c.candidateId !== candidateId)
     );
     setSelectedCandidateIds(prev => prev.filter(id => id !== candidateId));
+
+    // Clean up Cloudflare R2 object in the background so slow/missing R2 never stalls the UI
+    if (target?.r2Key) {
+      void deleteCvFromR2(target.r2Key).catch(r2Err => {
+        console.warn('Error deleting CV file from Cloudflare R2:', r2Err);
+      });
+    }
+
     if (isAdmin && !options?.silent) {
-      try {
-        const logs = await fetchAuditLogs();
-        setAuditLogs(logs);
-      } catch (e) {
-        // ignore
-      }
+      void fetchAuditLogs()
+        .then(logs => setAuditLogs(logs))
+        .catch(() => {
+          // ignore
+        });
     }
   };
 
   const bulkDeleteCandidates = async (candidateIds: string[]) => {
+    const deletedIds: string[] = [];
+    let firstError: Error | null = null;
+
     for (const id of candidateIds) {
       const target = allCandidateRecords.find(c => c.id === id || c.candidateId === id);
-      if (target?.r2Key) {
-        try {
-          await deleteCvFromR2(target.r2Key);
-        } catch (r2Err) {
-          console.warn('Error deleting CV file from Cloudflare R2 in bulk:', r2Err);
+      const totalChunks = typeof target?.totalChunks === 'number' ? target.totalChunks : 0;
+      try {
+        await deleteCandidateFromFirestore(id, totalChunks);
+        deletedIds.push(id);
+        if (target?.r2Key) {
+          void deleteCvFromR2(target.r2Key).catch(r2Err => {
+            console.warn('Error deleting CV file from Cloudflare R2 in bulk:', r2Err);
+          });
+        }
+      } catch (err) {
+        console.error('Error deleting candidate in bulk:', id, err);
+        if (!firstError) {
+          firstError = err instanceof Error ? err : new Error(String(err));
         }
       }
-      try {
-        await deleteCandidateFromFirestore(id, target?.totalChunks);
-      } catch (err) {
-        console.warn('Error deleting candidate in bulk:', err);
-      }
     }
-    setAllCandidateRecords(prev =>
-      prev.filter(c => !candidateIds.includes(c.id) && !candidateIds.includes(c.candidateId))
-    );
-    setSelectedCandidateIds(prev => prev.filter(id => !candidateIds.includes(id)));
-    if (isAdmin) {
-      try {
-        const logs = await fetchAuditLogs();
-        setAuditLogs(logs);
-      } catch (e) {
-        // ignore
-      }
+
+    if (deletedIds.length > 0) {
+      const deletedSet = new Set(deletedIds);
+      setAllCandidateRecords(prev =>
+        prev.filter(c => !deletedSet.has(c.id) && !deletedSet.has(c.candidateId))
+      );
+      setSelectedCandidateIds(prev => prev.filter(id => !deletedSet.has(id)));
+    }
+
+    if (isAdmin && deletedIds.length > 0) {
+      void fetchAuditLogs()
+        .then(logs => setAuditLogs(logs))
+        .catch(() => {
+          // ignore
+        });
+    }
+
+    if (firstError) {
+      throw firstError;
     }
   };
 
@@ -861,8 +890,8 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
       updatedAt: new Date().toISOString(),
     };
 
-    await saveCandidate(updated);
-    await logAuditEvent({
+    await saveCandidate(updated, { skipAuditLog: true });
+    void logAuditEvent({
       action: 'CHANGE_STATUS',
       entityType: 'candidate',
       entityId: candidateId,
@@ -885,21 +914,17 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
       updatedAt: new Date().toISOString(),
     };
 
-    await saveCandidate(updated);
-    try {
-      await logAuditEvent({
-        action: 'RECLASSIFY_CANDIDATE',
-        entityType: 'candidate',
-        entityId: candidateId,
-        relevantMetadata: {
-          candidateName: candidate.fullName,
-          previousCategory,
-          newCategory,
-        },
-      });
-    } catch (e) {
-      // ignore
-    }
+    await saveCandidate(updated, { skipAuditLog: true });
+    void logAuditEvent({
+      action: 'RECLASSIFY_CANDIDATE',
+      entityType: 'candidate',
+      entityId: candidateId,
+      relevantMetadata: {
+        candidateName: candidate.fullName,
+        previousCategory,
+        newCategory,
+      },
+    });
   };
 
   const saveVacancy = async (vacancy: JobVacancy) => {

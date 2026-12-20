@@ -45,6 +45,8 @@ function isDemoCandidateId(candidateId?: string | null): boolean {
   return KNOWN_DEMO_CANDIDATE_ID_SET.has(candidateId) || candidateId.startsWith('cand_demo_');
 }
 
+// Legacy constant kept only for read/delete compatibility with pre-R2 records.
+// New CV binaries are stored exclusively in Cloudflare R2 (`/api/hr-files/hr/cvs/...`).
 export const CV_CHUNK_MAX_LENGTH = 700_000;
 
 /**
@@ -345,35 +347,13 @@ export async function fetchCandidates(): Promise<Candidate[]> {
   try {
     const snapshot = await getDocs(collection(db, 'candidates'));
     const realCandidates: Candidate[] = [];
-    const demoCandidatesToPurge: Candidate[] = [];
 
     snapshot.forEach(docSnap => {
       const candidate = { ...docSnap.data(), id: docSnap.id } as Candidate;
-      if (isDemoCandidateRecord(candidate)) {
-        demoCandidatesToPurge.push(candidate);
-      } else {
+      if (!isDemoCandidateRecord(candidate)) {
         realCandidates.push(candidate);
       }
     });
-
-    // Permanently purge any legacy demo CVs from Firestore in a single atomic batch (Admin only; safely ignored for non-admins)
-    if (demoCandidatesToPurge.length > 0) {
-      try {
-        const batch = writeBatch(db);
-        demoCandidatesToPurge.forEach(demoCand => {
-          const docId = demoCand.id || demoCand.candidateId;
-          if (!docId) return;
-          batch.delete(doc(db, 'candidates', docId));
-          const chunksCount = typeof demoCand.totalChunks === 'number' ? demoCand.totalChunks : 0;
-          for (let i = 0; i < chunksCount; i++) {
-            batch.delete(doc(db, 'candidateFiles', `${docId}_chunk_${i}`));
-          }
-        });
-        await batch.commit();
-      } catch (purgeErr) {
-        console.warn('Skipped Firestore purge of demo candidates (requires admin permissions):', purgeErr);
-      }
-    }
 
     return realCandidates;
   } catch (error) {
@@ -382,27 +362,38 @@ export async function fetchCandidates(): Promise<Candidate[]> {
   }
 }
 
+export interface SaveCandidateOptions {
+  skipAuditLog?: boolean;
+}
+
+/**
+ * Persists lightweight candidate metadata (text fields + Cloudflare R2 `r2Key`) in a SINGLE
+ * Firestore document write (`candidates/{candidateId}`).
+ *
+ * Binary CV files (PDF/DOCX/Images/Base64) are NEVER stored or chunked in Firestore;
+ * they live exclusively in Cloudflare R2 (`/api/hr-files/hr/cvs/...`).
+ */
 export async function saveCandidateToFirestore(
   candidate: Candidate,
-  rawBase64Override?: string,
-  previousTotalChunks?: number
+  _legacyUnusedBase64?: string,
+  previousTotalChunks?: number,
+  options?: SaveCandidateOptions
 ): Promise<Candidate> {
   const candidateId = candidate.candidateId || candidate.id;
-  const rawBase64 = cleanBase64String(rawBase64Override ?? candidate.cvBase64Data ?? '');
-  const chunks = rawBase64 ? splitBase64IntoChunks(rawBase64, CV_CHUNK_MAX_LENGTH) : [];
 
-  // Strip Base64 payload from candidate metadata so `candidates` collection stays lightweight
+  // Always strip any Base64 payload before writing to Firestore
   const { cvBase64Data: _strippedBase64, ...metadataWithoutBase64 } = candidate;
 
   const resolvedFileName = (candidate.fileName || candidate.cvOriginalFileName || '').slice(0, 255);
   const resolvedMimeType = (candidate.mimeType || candidate.cvMimeType || 'application/pdf').slice(0, 100);
-  const existingTotalChunks =
-    typeof previousTotalChunks === 'number'
-      ? previousTotalChunks
-      : typeof candidate.totalChunks === 'number'
-      ? candidate.totalChunks
-      : 0;
-  const resolvedTotalChunks = chunks.length > 0 ? chunks.length : existingTotalChunks;
+  // Preserve legacy chunk pointer only when editing an older pre-R2 record that has no r2Key
+  const legacyChunks = candidate.r2Key
+    ? 0
+    : typeof previousTotalChunks === 'number'
+    ? previousTotalChunks
+    : typeof candidate.totalChunks === 'number'
+    ? candidate.totalChunks
+    : 0;
 
   try {
     const cleanCandidate: Candidate = JSON.parse(
@@ -412,45 +403,26 @@ export async function saveCandidateToFirestore(
         candidateId,
         fileName: resolvedFileName,
         mimeType: resolvedMimeType,
-        totalChunks: resolvedTotalChunks,
+        totalChunks: legacyChunks,
         updatedAt: new Date().toISOString(),
       })
     );
 
-    // Atomically write lightweight candidate metadata + separated Base64 chunks
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'candidates', candidateId), cleanCandidate);
+    // Exactly ONE Firestore write per candidate save (no `candidateFiles` chunks)
+    await setDoc(doc(db, 'candidates', candidateId), cleanCandidate);
 
-    chunks.forEach((chunkData, index) => {
-      const chunkDocId = `${candidateId}_chunk_${index}`;
-      const chunkPayload: CandidateFileChunk = {
-        candidateId,
-        index,
-        data: chunkData,
-      };
-      batch.set(doc(db, 'candidateFiles', chunkDocId), chunkPayload);
-    });
-
-    // When replacing an existing CV with fewer chunks, delete stale trailing chunks by direct ID
-    if (chunks.length > 0 && existingTotalChunks > chunks.length) {
-      for (let i = chunks.length; i < existingTotalChunks; i++) {
-        batch.delete(doc(db, 'candidateFiles', `${candidateId}_chunk_${i}`));
-      }
+    if (!options?.skipAuditLog) {
+      void logAuditEvent({
+        action: candidate.createdAt === candidate.updatedAt ? 'UPLOAD_CV' : 'EDIT_CANDIDATE',
+        entityType: 'candidate',
+        entityId: candidateId,
+        relevantMetadata: {
+          candidateName: candidate.fullName,
+          jobTitle: candidate.appliedJobTitle,
+          status: candidate.recruitmentStatus,
+        },
+      });
     }
-
-    await batch.commit();
-
-    await logAuditEvent({
-      action: candidate.createdAt === candidate.updatedAt ? 'UPLOAD_CV' : 'EDIT_CANDIDATE',
-      entityType: 'candidate',
-      entityId: candidateId,
-      relevantMetadata: {
-        candidateName: candidate.fullName,
-        jobTitle: candidate.appliedJobTitle,
-        status: candidate.recruitmentStatus,
-        totalChunks: resolvedTotalChunks,
-      },
-    });
 
     return cleanCandidate;
   } catch (error) {
@@ -536,6 +508,38 @@ export async function fetchCandidateCvBase64(
   return null;
 }
 
+const FIRESTORE_DELETE_TIMEOUT_MS = 15_000;
+
+function withFirestoreTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      err => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function formatDeleteErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  if (/resource-exhausted|quota/i.test(raw)) {
+    return 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً (Quota Exceeded). يرجى المحاولة لاحقاً بعد إعادة تعيين الحصة.';
+  }
+  if (/permission-denied|insufficient permissions/i.test(raw)) {
+    return 'لا تملك صلاحية الحذف في Firestore. تأكد من أن حسابك يمتلك صلاحية مدير النظام (Admin).';
+  }
+  if (/انتهت مهلة/.test(raw)) {
+    return raw;
+  }
+  return raw || 'تعذر حذف المرشح من قاعدة بيانات Firebase.';
+}
+
 export async function deleteCandidateFromFirestore(
   candidateId: string,
   totalChunks?: number
@@ -545,32 +549,57 @@ export async function deleteCandidateFromFirestore(
 
     // Resolve totalChunks via direct document get if caller did not pass it
     if (typeof totalChunks !== 'number') {
-      const candSnap = await getDoc(doc(db, 'candidates', candidateId));
+      const candSnap = await withFirestoreTimeout(
+        getDoc(doc(db, 'candidates', candidateId)),
+        FIRESTORE_DELETE_TIMEOUT_MS,
+        'انتهت مهلة الاتصال بـ Firebase أثناء قراءة بيانات المرشح قبل الحذف (15 ثانية).'
+      );
       if (candSnap.exists()) {
         const data = candSnap.data() as Candidate;
         resolvedTotalChunks = typeof data.totalChunks === 'number' ? data.totalChunks : 0;
       }
     }
 
-    // Always delete chunks by direct document ID `${candidateId}_chunk_${i}` (never via collection list query)
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'candidates', candidateId));
-    for (let i = 0; i < resolvedTotalChunks; i++) {
-      batch.delete(doc(db, 'candidateFiles', `${candidateId}_chunk_${i}`));
+    if (resolvedTotalChunks > 0) {
+      // Legacy pre-R2 record: delete candidate + existing chunk documents in one batch
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'candidates', candidateId));
+      for (let i = 0; i < resolvedTotalChunks; i++) {
+        batch.delete(doc(db, 'candidateFiles', `${candidateId}_chunk_${i}`));
+      }
+      await withFirestoreTimeout(
+        batch.commit(),
+        FIRESTORE_DELETE_TIMEOUT_MS,
+        'انتهت مهلة الحذف في Firebase (15 ثانية). غالباً بسبب بطء الشبكة أو تجاوز حصة Firestore اليومية.'
+      );
+    } else {
+      // Standard R2-backed record: single document delete
+      await withFirestoreTimeout(
+        deleteDoc(doc(db, 'candidates', candidateId)),
+        FIRESTORE_DELETE_TIMEOUT_MS,
+        'انتهت مهلة الحذف في Firebase (15 ثانية). غالباً بسبب بطء الشبكة أو تجاوز حصة Firestore اليومية.'
+      );
     }
 
-    await batch.commit();
-
-    await logAuditEvent({
+    // Fire-and-forget audit log so it never delays or hangs the delete modal
+    void logAuditEvent({
       action: 'DELETE_CANDIDATE',
       entityType: 'candidate',
       entityId: candidateId,
       relevantMetadata: {
         deletedChunks: resolvedTotalChunks,
       },
+    }).catch(auditErr => {
+      console.warn('Non-blocking audit log write warning on delete:', auditErr);
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `candidates/${candidateId}`);
+    console.error('Error in deleteCandidateFromFirestore:', error);
+    try {
+      handleFirestoreError(error, OperationType.DELETE, `candidates/${candidateId}`);
+    } catch {
+      // handleFirestoreError always throws JSON; replace with readable message for UI
+    }
+    throw new Error(formatDeleteErrorMessage(error));
   }
 }
 
@@ -586,13 +615,7 @@ export async function fetchJobVacancies(): Promise<JobVacancy[]> {
     });
 
     if (vacancies.length === 0) {
-      for (const demoVac of DEMO_VACANCIES) {
-        try {
-          await setDoc(doc(db, 'jobVacancies', demoVac.id), demoVac);
-        } catch {
-          // ignore if viewer reads empty DB
-        }
-      }
+      // Return in-memory defaults without triggering automatic Firestore writes on read
       return DEMO_VACANCIES;
     }
 
@@ -634,28 +657,12 @@ export async function fetchCandidateMatches(): Promise<CandidateMatch[]> {
   try {
     const snapshot = await getDocs(collection(db, 'candidateMatches'));
     const realMatches: CandidateMatch[] = [];
-    const demoMatchDocIds: string[] = [];
-
     snapshot.forEach(docSnap => {
       const match = { ...docSnap.data(), id: docSnap.id } as CandidateMatch;
-      if (isDemoCandidateId(match.candidateId)) {
-        demoMatchDocIds.push(docSnap.id);
-      } else {
+      if (!isDemoCandidateId(match.candidateId)) {
         realMatches.push(match);
       }
     });
-
-    if (demoMatchDocIds.length > 0) {
-      try {
-        const batch = writeBatch(db);
-        demoMatchDocIds.forEach(matchDocId => {
-          batch.delete(doc(db, 'candidateMatches', matchDocId));
-        });
-        await batch.commit();
-      } catch (purgeErr) {
-        console.warn('Skipped Firestore purge of demo candidate matches:', purgeErr);
-      }
-    }
 
     return realMatches;
   } catch (error) {

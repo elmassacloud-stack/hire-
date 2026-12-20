@@ -128,7 +128,10 @@ export interface Candidate {
   expectedSalary: string | null;
   noticePeriod: string | null;
   
-  // Arabic Resume Analysis Report Fields (Executive format from CV analysis template)
+  // Bilingual Search & Arabic Resume Analysis Report Fields (Executive format from CV analysis template)
+  fullNameAr?: string | null;
+  fullNameEn?: string | null;
+  searchKeywords?: string[];
   fullNameArabic?: string | null;
   totalExperienceFormattedArabic?: string | null;
   qualificationAndUniversityArabic?: string | null;
@@ -300,7 +303,10 @@ export interface ExtractionResultJSON {
   currentSalary: string | null;
   expectedSalary: string | null;
   noticePeriod: string | null;
-  // Arabic executive report fields (always populated in Arabic)
+  // Bilingual search & Arabic executive report fields (always populated)
+  fullNameAr?: string | null;
+  fullNameEn?: string | null;
+  searchKeywords?: string[];
   fullNameArabic?: string | null;
   totalExperienceFormattedArabic?: string | null;
   qualificationAndUniversityArabic?: string | null;

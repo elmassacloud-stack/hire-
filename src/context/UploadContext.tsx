@@ -10,8 +10,17 @@ import React, {
 import { Candidate, CandidateCategory, ExtractionResultJSON } from '../types';
 import { CATEGORIES_CONFIG, detectCandidateCategory } from '../utils/categoryClassifier';
 import { formatArabicCandidateName } from '../utils/arabicTranslationUtils';
+import {
+  detectDuplicateCandidate,
+  DuplicateMatchResult,
+} from '../utils/duplicateDetector';
 import { fetchCandidateCvBase64 } from '../services/firestoreService';
-import { uploadCvToR2, fetchCvBase64FromR2 } from '../services/r2Service';
+import {
+  uploadCvToR2,
+  fetchCvBase64FromR2,
+  deleteCvFromR2,
+  getFirebaseBearerToken,
+} from '../services/r2Service';
 import { useRecruitment } from './RecruitmentContext';
 import { useAuth } from './AuthContext';
 import { useLanguage } from './LanguageContext';
@@ -32,12 +41,14 @@ export interface UploadQueueItem {
   department?: string | null;
   cloudStatus: CloudSaveStatus;
   cloudErrorMessage?: string;
-  status: 'queued' | 'processing' | 'completed' | 'failed';
+  status: 'queued' | 'processing' | 'duplicate_pending' | 'completed' | 'failed';
   errorMessage?: string;
   progress: number;
   extractedCandidate?: Candidate;
   extractedCandidateName?: string;
   extractedAppliedJobTitle?: string;
+  duplicateInfo?: DuplicateMatchResult;
+  isResolvingDuplicate?: boolean;
   createdAt: string;
   // Target Assignment per CV
   targetJobId?: string | null;
@@ -61,6 +72,7 @@ interface UploadContextType {
   queuedCount: number;
   processingCount: number;
   completedInQueueCount: number;
+  duplicateCount: number;
   failedCount: number;
   unextractedInQueueCount: number;
   currentlyProcessingItems: UploadQueueItem[];
@@ -74,6 +86,9 @@ interface UploadContextType {
   startBatchProcessing: () => Promise<void>;
   retryFailedItems: () => Promise<void>;
   retryCloudUpload: (candidateId: string) => void;
+  ignoreDuplicateItem: (itemId: string) => Promise<void>;
+  updateExistingFromDuplicate: (itemId: string) => Promise<void>;
+  saveDuplicateAsSeparate: (itemId: string) => Promise<void>;
   removeFromQueue: (id: string) => Promise<void>;
   clearCompletedFromQueue: () => void;
   deleteAllPendingFromCloud: () => Promise<void>;
@@ -110,79 +125,6 @@ function fileToBase64(file: File): Promise<string> {
 function derivePlaceholderNameFromFile(fileName: string): string {
   const withoutExt = (fileName || '').replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
   return (withoutExt || 'سيرة ذاتية قيد الاستخراج').slice(0, 180);
-}
-
-function buildPendingCandidateDoc(params: {
-  candidateId: string;
-  fileName: string;
-  fileType: string;
-  r2Key: string;
-  fileUrl: string;
-  department: string;
-  createdAt: string;
-  targetJobId?: string | null;
-  targetJobTitle?: string | null;
-  targetCategory?: CandidateCategory | null;
-  recruiterUid: string;
-  recruiterEmail: string;
-}): Candidate {
-  return {
-    id: params.candidateId,
-    candidateId: params.candidateId,
-    fullName: derivePlaceholderNameFromFile(params.fileName),
-    phone: null,
-    email: null,
-    currentLocation: null,
-    appliedJobId: params.targetJobId || null,
-    appliedJobTitle: (params.targetJobTitle || 'طلب عام').slice(0, 150),
-    currentJobTitle: null,
-    category: params.targetCategory || 'technical_office',
-    totalExperienceYears: null,
-    relevantExperienceYears: null,
-    currentCompany: null,
-    previousCompanies: [],
-    educationLevel: null,
-    university: null,
-    graduationYear: null,
-    graduationGrade: null,
-    technicalSkills: [],
-    softwareSkills: [],
-    constructionExperience: null,
-    projectExperience: [],
-    certifications: [],
-    languages: [],
-    currentSalary: null,
-    expectedSalary: null,
-    noticePeriod: null,
-    fullNameArabic: null,
-    totalExperienceFormattedArabic: null,
-    qualificationAndUniversityArabic: null,
-    currentRoleAndCompanyArabic: null,
-    coursesAndCertificationsArabic: null,
-    careerHistoryWithPeriodsArabic: null,
-    r2Key: params.r2Key.slice(0, 500),
-    fileUrl: params.fileUrl.slice(0, 1000),
-    fileType: params.fileType.slice(0, 100),
-    department: params.department.slice(0, 100),
-    cvStoragePath: params.r2Key.slice(0, 500),
-    cvOriginalFileName: params.fileName.slice(0, 255),
-    cvMimeType: params.fileType.slice(0, 100),
-    fileName: params.fileName.slice(0, 255),
-    mimeType: params.fileType.slice(0, 100),
-    totalChunks: 0,
-    extractionStatus: 'pending',
-    extractionConfidence: null,
-    extractionErrorMessage: null,
-    missingFields: [],
-    duplicateStatus: 'unique',
-    recruitmentStatus: 'New Application',
-    hrNotes: '',
-    assignedRecruiterId: params.recruiterUid,
-    createdAt: params.createdAt,
-    updatedAt: params.createdAt,
-    createdBy: params.recruiterEmail,
-    isDemo: false,
-  };
 }
 
 function pendingRecordToQueueItem(rec: Candidate, isAr: boolean): UploadQueueItem {
@@ -308,11 +250,12 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      // Drop stale cloud-only items deleted remotely (never drop locally saving, processing, or completed items)
+      // Keep local R2-only items intact (do NOT drop items that haven't been written to Firestore yet)
       const cleaned = merged.filter(item => {
         if (item.status === 'completed') return !dismissedCompletedIdsRef.current.has(item.candidateId);
-        if (item.status === 'processing') return true;
+        if (item.status === 'processing' || item.status === 'duplicate_pending') return true;
         if (item.cloudStatus === 'saving' || item.cloudStatus === 'save_failed') return true;
+        if (item.file || item.r2Key) return true;
         return firestorePendingIds.has(item.candidateId);
       });
 
@@ -335,8 +278,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [selectedCategory, isAr]);
 
-  // Background pool that immediately uploads newly added files to Cloudflare R2
-  // and stores lightweight metadata (`r2Key`, `fileUrl`, `fileName`, `fileType`, `department`) in Firestore.
+  // Background pool that immediately uploads newly added files to Cloudflare R2 ONLY.
+  // NO Firestore write happens here — Firestore receives exactly ONE lightweight write
+  // per candidate after Gemini extraction finishes successfully.
   const drainCloudSaveQueue = useCallback(async () => {
     if (savingLockRef.current) return;
     savingLockRef.current = true;
@@ -392,16 +336,6 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           uploadedFileType = uploadResult.fileType;
           uploadedFileName = uploadResult.fileName;
           uploadedDepartment = uploadResult.department;
-
-          // Keep R2 metadata attached even if the subsequent Firestore write fails
-          pendingUploadItemsRef.current.set(candidateId, {
-            ...item,
-            r2Key: uploadedR2Key,
-            fileUrl: uploadedFileUrl,
-            fileType: uploadedFileType,
-            fileName: uploadedFileName,
-            department: uploadedDepartment,
-          });
         }
 
         if (!uploadedR2Key || !uploadedFileUrl) {
@@ -412,24 +346,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           );
         }
 
-        const pendingDoc = buildPendingCandidateDoc({
-          candidateId: item.candidateId,
-          fileName: uploadedFileName,
-          fileType: uploadedFileType,
-          r2Key: uploadedR2Key,
-          fileUrl: uploadedFileUrl,
-          department: uploadedDepartment,
-          createdAt: item.createdAt,
-          targetJobId: item.targetJobId,
-          targetJobTitle: item.targetJobTitle,
-          targetCategory: item.targetCategory,
-          recruiterUid: currentUser?.uid || 'hr_admin',
-          recruiterEmail: currentUser?.email || 'elmassacloud@gmail.com',
-        });
-
-        const saved = await saveCandidate(pendingDoc, { silent: true });
         pendingUploadItemsRef.current.delete(candidateId);
 
+        // Keep R2 metadata strictly in local queue state (0 Firestore writes until extraction completes)
         setQueue(prev => {
           const next = prev.map(q =>
             q.candidateId === candidateId
@@ -442,8 +361,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   fileType: uploadedFileType,
                   department: uploadedDepartment,
                   fileName: uploadedFileName,
-                  totalChunks: saved.totalChunks ?? 0,
-                  createdAt: saved.createdAt || q.createdAt,
+                  totalChunks: 0,
                 }
               : q
           );
@@ -456,7 +374,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (isAr
             ? 'تعذر الرفع إلى Cloudflare R2 — يرجى إعادة المحاولة.'
             : 'Cloudflare R2 upload failed — please retry.');
-        console.error(`[UploadContext] Failed to save ${item.fileName} to R2/Firestore:`, err);
+        console.error(`[UploadContext] Failed to upload ${item.fileName} to R2:`, err);
         setQueue(prev => {
           const next = prev.map(q =>
             q.candidateId === candidateId
@@ -494,7 +412,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       savingLockRef.current = false;
       setIsSavingToCloud(false);
     }
-  }, [currentUser?.email, currentUser?.uid, isAr, saveCandidate, selectedCategory]);
+  }, [isAr, selectedCategory]);
 
   const addFilesToQueue = useCallback(
     (files: FileList | File[]) => {
@@ -616,41 +534,12 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [drainCloudSaveQueue]
   );
 
-  const syncPendingTargetToFirestore = useCallback(
-    async (
-      candidateId: string,
-      targetCategory: CandidateCategory,
-      targetJobTitle: string
-    ) => {
-      const existing = allRecordsRef.current.find(
-        c => c.id === candidateId || c.candidateId === candidateId
-      );
-      if (!existing || existing.extractionStatus === 'completed') return;
-      try {
-        await saveCandidate(
-          {
-            ...existing,
-            category: targetCategory,
-            department: targetCategory,
-            appliedJobId: null,
-            appliedJobTitle: targetJobTitle.slice(0, 150),
-            updatedAt: new Date().toISOString(),
-          },
-          { silent: true }
-        );
-      } catch (err) {
-        console.warn('Could not sync updated target category to Firestore:', err);
-      }
-    },
-    [saveCandidate]
-  );
-
+  // Target department updates remain strictly in local queue state until extraction completes
+  // (avoids repeated Firestore writes while organizing the upload queue).
   const applyCurrentTargetToAllPending = useCallback(async () => {
     const defaultTarget = getCurrentDefaultTarget();
-    const affectedIds: string[] = [];
     const nextQueue = queueRef.current.map(q => {
       if (q.status === 'queued') {
-        affectedIds.push(q.candidateId);
         const updated = { ...q, ...defaultTarget, department: defaultTarget.targetCategory };
         if (pendingUploadItemsRef.current.has(q.candidateId)) {
           pendingUploadItemsRef.current.set(q.candidateId, updated);
@@ -661,21 +550,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
     queueRef.current = nextQueue;
     setQueue(nextQueue);
-
-    const pendingToUpdate = [...affectedIds];
-    const worker = async () => {
-      while (pendingToUpdate.length > 0) {
-        const cid = pendingToUpdate.shift();
-        if (!cid) break;
-        await syncPendingTargetToFirestore(
-          cid,
-          defaultTarget.targetCategory,
-          defaultTarget.targetJobTitle
-        );
-      }
-    };
-    await Promise.all(Array.from({ length: 4 }, () => worker()));
-  }, [getCurrentDefaultTarget, syncPendingTargetToFirestore]);
+  }, [getCurrentDefaultTarget]);
 
   const updateItemTarget = useCallback(
     async (itemId: string, targetKey: string) => {
@@ -700,10 +575,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         queueRef.current = next;
         return next;
       });
-
-      await syncPendingTargetToFirestore(itemId, catId, targetJobTitle);
     },
-    [isAr, syncPendingTargetToFirestore]
+    [isAr]
   );
 
   const processQueueItem = useCallback(
@@ -810,9 +683,13 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
 
           try {
+            const idToken = await getFirebaseBearerToken();
             const response = await fetch('/api/extract-cv', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
               body: JSON.stringify({
                 fileBase64: base64,
                 mimeType: fileType,
@@ -889,6 +766,32 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const resolvedFullName = (
           data.fullName || derivePlaceholderNameFromFile(resolvedFileName)
         ).slice(0, 200);
+        const resolvedFullNameAr = (
+          data.fullNameAr ||
+          data.fullNameArabic ||
+          formatArabicCandidateName({ fullName: resolvedFullName })
+        )
+          .trim()
+          .slice(0, 200);
+        const resolvedFullNameEn = (
+          data.fullNameEn ||
+          (!/[\u0600-\u06FF]/.test(resolvedFullName) ? resolvedFullName : '')
+        )
+          .trim()
+          .slice(0, 200) || null;
+        const resolvedSearchKeywords = Array.from(
+          new Set(
+            [
+              ...(Array.isArray(data.searchKeywords) ? data.searchKeywords : []),
+              assignedJobTitle,
+              data.currentJobTitle || '',
+              data.currentRoleAndCompanyArabic || '',
+              department,
+            ]
+              .map(k => (typeof k === 'string' ? k.trim().slice(0, 100) : ''))
+              .filter(Boolean)
+          )
+        ).slice(0, 60);
         const originalCreatedAt = existingRecord?.createdAt || latestItem.createdAt;
         const preservedLegacyChunks = r2Key
           ? 0
@@ -898,6 +801,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           id: candidateId,
           candidateId,
           fullName: resolvedFullName,
+          fullNameAr: resolvedFullNameAr,
+          fullNameEn: resolvedFullNameEn,
+          searchKeywords: resolvedSearchKeywords,
           phone: data.phone,
           email: data.email,
           currentLocation: data.currentLocation,
@@ -922,8 +828,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           currentSalary: data.currentSalary,
           expectedSalary: data.expectedSalary,
           noticePeriod: data.noticePeriod,
-          fullNameArabic:
-            data.fullNameArabic || formatArabicCandidateName({ fullName: resolvedFullName }),
+          fullNameArabic: resolvedFullNameAr,
           totalExperienceFormattedArabic:
             data.totalExperienceFormattedArabic ||
             (data.totalExperienceYears ? `${data.totalExperienceYears} سنة` : null),
@@ -963,7 +868,54 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           isDemo: false,
         };
 
-        const savedCandidate = await saveCandidate(completedCandidate, { silent: true });
+        // Pure in-memory duplicate detection (0 extra Firestore reads) BEFORE saving to Firestore
+        const otherQueueExtracted = queueRef.current
+          .filter(
+            q =>
+              q.candidateId !== candidateId &&
+              Boolean(q.extractedCandidate) &&
+              (q.status === 'duplicate_pending' || q.status === 'completed')
+          )
+          .map(q => ({ queueItemId: q.id, candidate: q.extractedCandidate as Candidate }));
+
+        const duplicateMatch = detectDuplicateCandidate(
+          completedCandidate,
+          allRecordsRef.current,
+          otherQueueExtracted
+        );
+
+        if (duplicateMatch) {
+          // Hold extracted candidate in memory ONLY — wait for user's decision (0 Firestore writes!)
+          setQueue(prev => {
+            const next = prev.map(q =>
+              q.candidateId === candidateId
+                ? {
+                    ...q,
+                    cloudStatus: r2Key ? ('saved' as const) : q.cloudStatus,
+                    cloudErrorMessage: r2Key ? undefined : q.cloudErrorMessage,
+                    r2Key: r2Key ?? q.r2Key,
+                    fileUrl: fileUrl ?? q.fileUrl,
+                    fileType: fileType ?? q.fileType,
+                    department: department ?? q.department,
+                    status: 'duplicate_pending' as const,
+                    progress: 100,
+                    errorMessage: undefined,
+                    extractedCandidate: completedCandidate,
+                    duplicateInfo: duplicateMatch,
+                  }
+                : q
+            );
+            queueRef.current = next;
+            return next;
+          });
+          return;
+        }
+
+        // Single Firestore write per candidate ONLY after extraction succeeds & no duplicate found
+        const savedCandidate = await saveCandidate(completedCandidate, {
+          silent: true,
+          skipAuditLog: true,
+        });
 
         setQueue(prev => {
           const next = prev.map(q =>
@@ -979,6 +931,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   status: 'completed' as const,
                   progress: 100,
                   errorMessage: undefined,
+                  duplicateInfo: undefined,
                   totalChunks: savedCandidate.totalChunks ?? preservedLegacyChunks,
                   extractedCandidate: savedCandidate,
                   extractedCandidateName: savedCandidate.fullName,
@@ -993,25 +946,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const errMsg = (err?.message || 'Extraction failed').slice(0, 800);
         console.error(`Failed to process ${latestItem.fileName}:`, err);
 
-        const existingRecord = allRecordsRef.current.find(
-          c => c.id === candidateId || c.candidateId === candidateId
-        );
-        if (existingRecord && existingRecord.extractionStatus !== 'completed') {
-          try {
-            await saveCandidate(
-              {
-                ...existingRecord,
-                extractionStatus: 'failed',
-                extractionErrorMessage: errMsg,
-                updatedAt: new Date().toISOString(),
-              },
-              { silent: true }
-            );
-          } catch (saveErr) {
-            console.warn('Could not persist failed status to Firestore:', saveErr);
-          }
-        }
-
+        // Keep failed extraction state in local queue UI only (0 wasted Firestore writes)
         setQueue(prev => {
           const next = prev.map(q =>
             q.candidateId === candidateId
@@ -1103,15 +1038,22 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Unextracted item: remove locally and delete from R2 + Firestore if saved
+      // Unextracted item: remove locally and delete from R2 (and Firestore ONLY if a legacy pending doc exists)
       setQueue(prev => {
         const next = prev.filter(item => item.candidateId !== target.candidateId);
         queueRef.current = next;
         return next;
       });
 
-      if (target.cloudStatus === 'saved') {
+      const hasFirestoreRecord = allRecordsRef.current.some(
+        r => r.id === target.candidateId || r.candidateId === target.candidateId
+      );
+      if (hasFirestoreRecord) {
         await deleteCandidate(target.candidateId, { silent: true });
+      } else if (target.r2Key) {
+        void deleteCvFromR2(target.r2Key).catch(r2Err => {
+          console.warn('Could not delete unextracted CV from Cloudflare R2:', r2Err);
+        });
       }
     },
     [deleteCandidate]
@@ -1145,17 +1087,307 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return next;
     });
 
-    const savedPending = pendingItems.filter(item => item.cloudStatus === 'saved');
-    const pool = [...savedPending];
+    const pool = [...pendingItems];
     const worker = async () => {
       while (pool.length > 0) {
         const next = pool.shift();
         if (!next) break;
-        await deleteCandidate(next.candidateId, { silent: true });
+        const hasFirestoreRecord = allRecordsRef.current.some(
+          r => r.id === next.candidateId || r.candidateId === next.candidateId
+        );
+        if (hasFirestoreRecord) {
+          await deleteCandidate(next.candidateId, { silent: true });
+        } else if (next.r2Key) {
+          void deleteCvFromR2(next.r2Key).catch(r2Err => {
+            console.warn('Could not delete pending CV from Cloudflare R2:', r2Err);
+          });
+        }
       }
     };
     await Promise.all(Array.from({ length: 4 }, () => worker()));
   }, [deleteCandidate]);
+
+  // Duplicate Action 1: Ignore / Do NOT save (deletes unused file copy from Cloudflare R2; 0 Firestore writes)
+  const ignoreDuplicateItem = useCallback(async (itemId: string) => {
+    const target = queueRef.current.find(item => item.id === itemId || item.candidateId === itemId);
+    if (!target || target.isResolvingDuplicate) return;
+
+    pendingCloudSaveIdsRef.current.delete(target.candidateId);
+    pendingUploadItemsRef.current.delete(target.candidateId);
+
+    setQueue(prev => {
+      const next = prev.filter(item => item.candidateId !== target.candidateId);
+      queueRef.current = next;
+      return next;
+    });
+
+    if (target.r2Key) {
+      // Only delete from R2 if no saved DB record or other queue item points to the exact same key
+      const stillReferencedInDb = allRecordsRef.current.some(r => r.r2Key === target.r2Key);
+      const stillReferencedInQueue = queueRef.current.some(
+        q => q.candidateId !== target.candidateId && q.r2Key === target.r2Key
+      );
+      if (!stillReferencedInDb && !stillReferencedInQueue) {
+        void deleteCvFromR2(target.r2Key).catch(r2Err => {
+          console.warn('Could not delete ignored duplicate CV from Cloudflare R2:', r2Err);
+        });
+      }
+    }
+  }, []);
+
+  // Duplicate Action 2: Update existing candidate record with newer data & R2 key (1 Firestore write total)
+  const updateExistingFromDuplicate = useCallback(
+    async (itemId: string) => {
+      const target = queueRef.current.find(item => item.id === itemId || item.candidateId === itemId);
+      if (!target || !target.extractedCandidate || !target.duplicateInfo || target.isResolvingDuplicate) {
+        return;
+      }
+
+      const dup = target.duplicateInfo;
+      const incoming = target.extractedCandidate;
+
+      // Mark row busy to prevent double writes
+      setQueue(prev => {
+        const next = prev.map(q =>
+          q.candidateId === target.candidateId
+            ? { ...q, isResolvingDuplicate: true, errorMessage: undefined }
+            : q
+        );
+        queueRef.current = next;
+        return next;
+      });
+
+      try {
+        // Check if matched record actually exists in Firestore database
+        const liveDbRecord = allRecordsRef.current.find(
+          r => r.id === dup.matchedCandidateId || r.candidateId === dup.matchedCandidateId
+        );
+
+        if (liveDbRecord) {
+          const existingId = liveDbRecord.candidateId || liveDbRecord.id;
+          const oldR2Key = liveDbRecord.r2Key || null;
+          const newR2Key = incoming.r2Key || target.r2Key || oldR2Key;
+
+          const mergedCandidate: Candidate = {
+            ...incoming,
+            id: existingId,
+            candidateId: existingId,
+            createdAt: liveDbRecord.createdAt,
+            createdBy: liveDbRecord.createdBy || incoming.createdBy,
+            recruitmentStatus: liveDbRecord.recruitmentStatus || incoming.recruitmentStatus,
+            hrNotes: liveDbRecord.hrNotes ?? incoming.hrNotes,
+            assignedRecruiterId: liveDbRecord.assignedRecruiterId || incoming.assignedRecruiterId,
+            interviewDate: liveDbRecord.interviewDate ?? undefined,
+            interviewerName: liveDbRecord.interviewerName ?? undefined,
+            interviewFeedback: liveDbRecord.interviewFeedback ?? undefined,
+            interviewerRating: liveDbRecord.interviewerRating ?? undefined,
+            interviewerRecommendation: liveDbRecord.interviewerRecommendation ?? undefined,
+            interviewQuestionsGuide: liveDbRecord.interviewQuestionsGuide ?? undefined,
+            r2Key: newR2Key,
+            fileUrl: incoming.fileUrl || target.fileUrl || liveDbRecord.fileUrl || null,
+            fileType: incoming.fileType || target.fileType || liveDbRecord.fileType || null,
+            department: incoming.department || target.department || liveDbRecord.department || null,
+            totalChunks: newR2Key ? 0 : liveDbRecord.totalChunks ?? 0,
+            duplicateStatus: 'unique',
+            potentialDuplicateOf: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+
+          // Single Firestore write updating existing record
+          const savedCandidate = await saveCandidate(mergedCandidate, {
+            silent: true,
+            skipAuditLog: true,
+          });
+
+          // Clean up superseded older R2 file ONLY after Firestore update succeeded
+          if (oldR2Key && newR2Key && oldR2Key !== newR2Key) {
+            void deleteCvFromR2(oldR2Key).catch(r2Err => {
+              console.warn('Could not delete replaced CV file from Cloudflare R2:', r2Err);
+            });
+          }
+
+          setQueue(prev => {
+            const next = prev.map(q =>
+              q.candidateId === target.candidateId
+                ? {
+                    ...q,
+                    status: 'completed' as const,
+                    isResolvingDuplicate: false,
+                    duplicateInfo: undefined,
+                    errorMessage: undefined,
+                    r2Key: savedCandidate.r2Key ?? newR2Key,
+                    fileUrl: savedCandidate.fileUrl ?? q.fileUrl,
+                    extractedCandidate: savedCandidate,
+                    extractedCandidateName: savedCandidate.fullName,
+                    extractedAppliedJobTitle: savedCandidate.appliedJobTitle || undefined,
+                  }
+                : q
+            );
+            queueRef.current = next;
+            return next;
+          });
+          return;
+        }
+
+        // Fallback: matched item is another unsaved duplicate_pending item in the SAME batch
+        const matchedQueueItem = queueRef.current.find(
+          q => q.id === dup.matchedQueueItemId || q.candidateId === dup.matchedCandidateId
+        );
+        if (matchedQueueItem) {
+          const oldR2Key = matchedQueueItem.r2Key || null;
+          const newR2Key = incoming.r2Key || target.r2Key || oldR2Key;
+          const mergedQueuedCandidate: Candidate = {
+            ...incoming,
+            id: matchedQueueItem.candidateId,
+            candidateId: matchedQueueItem.candidateId,
+            createdAt: matchedQueueItem.createdAt,
+            r2Key: newR2Key,
+            fileUrl: incoming.fileUrl || target.fileUrl || matchedQueueItem.fileUrl || null,
+            fileType: incoming.fileType || target.fileType || matchedQueueItem.fileType || null,
+            department: incoming.department || target.department || matchedQueueItem.department || null,
+            totalChunks: newR2Key ? 0 : matchedQueueItem.totalChunks,
+            updatedAt: new Date().toISOString(),
+          };
+
+          setQueue(prev => {
+            const next = prev
+              .filter(q => q.candidateId !== target.candidateId)
+              .map(q =>
+                q.candidateId === matchedQueueItem.candidateId
+                  ? {
+                      ...q,
+                      fileName: target.fileName,
+                      mimeType: target.mimeType,
+                      r2Key: newR2Key,
+                      fileUrl: mergedQueuedCandidate.fileUrl,
+                      fileType: mergedQueuedCandidate.fileType,
+                      department: mergedQueuedCandidate.department,
+                      extractedCandidate: mergedQueuedCandidate,
+                    }
+                  : q
+              );
+            queueRef.current = next;
+            return next;
+          });
+
+          if (oldR2Key && newR2Key && oldR2Key !== newR2Key) {
+            void deleteCvFromR2(oldR2Key).catch(r2Err => {
+              console.warn('Could not delete superseded queued CV from Cloudflare R2:', r2Err);
+            });
+          }
+          return;
+        }
+
+        // If matched record no longer exists anywhere, save incoming cleanly as a single write
+        const saved = await saveCandidate(incoming, { silent: true, skipAuditLog: true });
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === target.candidateId
+              ? {
+                  ...q,
+                  status: 'completed' as const,
+                  isResolvingDuplicate: false,
+                  duplicateInfo: undefined,
+                  extractedCandidate: saved,
+                  extractedCandidateName: saved.fullName,
+                  extractedAppliedJobTitle: saved.appliedJobTitle || undefined,
+                }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      } catch (err: any) {
+        const msg =
+          err?.message ||
+          (isAr
+            ? 'تعذر تحديث بيانات المرشح الحالي في Firestore.'
+            : 'Failed to update existing candidate in Firestore.');
+        console.error('[UploadContext] Failed to update existing candidate:', err);
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === target.candidateId
+              ? { ...q, isResolvingDuplicate: false, errorMessage: msg }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      }
+    },
+    [isAr, saveCandidate]
+  );
+
+  // Duplicate Action 3: Save as separate candidate (1 Firestore write total)
+  const saveDuplicateAsSeparate = useCallback(
+    async (itemId: string) => {
+      const target = queueRef.current.find(item => item.id === itemId || item.candidateId === itemId);
+      if (!target || !target.extractedCandidate || target.isResolvingDuplicate) return;
+
+      const incoming = target.extractedCandidate;
+      const dup = target.duplicateInfo;
+
+      setQueue(prev => {
+        const next = prev.map(q =>
+          q.candidateId === target.candidateId
+            ? { ...q, isResolvingDuplicate: true, errorMessage: undefined }
+            : q
+        );
+        queueRef.current = next;
+        return next;
+      });
+
+      try {
+        const separateCandidate: Candidate = {
+          ...incoming,
+          duplicateStatus: 'potential_duplicate',
+          potentialDuplicateOf: dup?.matchedCandidateId,
+          updatedAt: new Date().toISOString(),
+        };
+
+        const savedCandidate = await saveCandidate(separateCandidate, {
+          silent: true,
+          skipAuditLog: true,
+        });
+
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === target.candidateId
+              ? {
+                  ...q,
+                  status: 'completed' as const,
+                  isResolvingDuplicate: false,
+                  duplicateInfo: undefined,
+                  errorMessage: undefined,
+                  extractedCandidate: savedCandidate,
+                  extractedCandidateName: savedCandidate.fullName,
+                  extractedAppliedJobTitle: savedCandidate.appliedJobTitle || undefined,
+                }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      } catch (err: any) {
+        const msg =
+          err?.message ||
+          (isAr
+            ? 'تعذر حفظ المرشح المنفصل في Firestore.'
+            : 'Failed to save separate candidate to Firestore.');
+        console.error('[UploadContext] Failed to save duplicate as separate candidate:', err);
+        setQueue(prev => {
+          const next = prev.map(q =>
+            q.candidateId === target.candidateId
+              ? { ...q, isResolvingDuplicate: false, errorMessage: msg }
+              : q
+          );
+          queueRef.current = next;
+          return next;
+        });
+      }
+    },
+    [isAr, saveCandidate]
+  );
 
   const stats = useMemo(() => {
     let savingToCloudCount = 0;
@@ -1163,6 +1395,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let queuedCount = 0;
     let processingCount = 0;
     let completedInQueueCount = 0;
+    let duplicateCount = 0;
     let failedCount = 0;
     const currentlyProcessingItems: UploadQueueItem[] = [];
 
@@ -1176,7 +1409,8 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       else if (item.status === 'processing') {
         processingCount++;
         currentlyProcessingItems.push(item);
-      } else if (item.status === 'completed') completedInQueueCount++;
+      } else if (item.status === 'duplicate_pending') duplicateCount++;
+      else if (item.status === 'completed') completedInQueueCount++;
       else if (item.status === 'failed') failedCount++;
     }
 
@@ -1186,8 +1420,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       queuedCount,
       processingCount,
       completedInQueueCount,
+      duplicateCount,
       failedCount,
-      unextractedInQueueCount: queuedCount + processingCount + failedCount,
+      unextractedInQueueCount: queuedCount + processingCount + duplicateCount + failedCount,
       currentlyProcessingItems,
       currentlyProcessingItem: currentlyProcessingItems[0] || null,
     };
@@ -1211,6 +1446,9 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         startBatchProcessing,
         retryFailedItems,
         retryCloudUpload,
+        ignoreDuplicateItem,
+        updateExistingFromDuplicate,
+        saveDuplicateAsSeparate,
         removeFromQueue,
         clearCompletedFromQueue,
         deleteAllPendingFromCloud,

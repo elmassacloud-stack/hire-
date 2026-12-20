@@ -329,7 +329,12 @@ export function transliterateEnglishWordToPhoneticArabic(word: string): string {
   return res;
 }
 
-export function formatArabicCandidateName(c: Candidate | { fullName?: string; fullNameArabic?: string | null }): string {
+export function formatArabicCandidateName(
+  c: Candidate | { fullName?: string; fullNameAr?: string | null; fullNameArabic?: string | null }
+): string {
+  if (c.fullNameAr && c.fullNameAr.trim()) {
+    return c.fullNameAr.trim();
+  }
   if (c.fullNameArabic && c.fullNameArabic.trim()) {
     return c.fullNameArabic.trim();
   }
@@ -722,22 +727,55 @@ export function formatArabicQualificationAndUniversity(c: Candidate): string {
 }
 
 /**
- * Normalizes Arabic text for flexible search comparison:
- * - strips tashkeel / diacritics
- * - unifies alef forms (أ, إ, آ -> ا)
+ * Normalizes Arabic & English text for flexible bilingual search comparison:
+ * - lowercases English characters
+ * - strips Arabic tashkeel / diacritics and tatweel (ـ)
+ * - unifies alef forms (أ, إ, آ, ٱ -> ا)
  * - unifies taa marbuta (ة -> ه)
  * - unifies alif maqsura (ى -> ي)
- * - removes tatweel (ـ)
+ * - collapses extra whitespace and common separators
  */
 export function normalizeArabicText(str: string): string {
   if (!str) return '';
   return str
     .toLowerCase()
     .replace(/[\u064B-\u065F\u0670]/g, '')
-    .replace(/[أإآ]/g, 'ا')
+    .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
-    .replace(/[ـ]/g, '')
+    .replace(/ـ/g, '')
     .replace(/[\s\-_.,]+/g, ' ')
     .trim();
 }
+
+/**
+ * Resolves the primary candidate name (matching the active UI language)
+ * and an optional secondary name in the alternate language for dual-language display.
+ */
+export function getCandidateDisplayNames(
+  c: Candidate | { fullName?: string; fullNameAr?: string | null; fullNameEn?: string | null; fullNameArabic?: string | null },
+  isRtl: boolean
+): { primaryName: string; secondaryName: string | null } {
+  const hasArabic = (text: string) => /[\u0600-\u06FF]/.test(text);
+  const rawFull = (c.fullName || '').trim();
+  const explicitAr = (c.fullNameAr || c.fullNameArabic || '').trim();
+  const explicitEn = (c.fullNameEn || '').trim();
+
+  const arabicCandidate = explicitAr || (hasArabic(rawFull) ? rawFull : formatArabicCandidateName(c));
+  const englishCandidate = explicitEn || (rawFull && !hasArabic(rawFull) ? rawFull : '');
+
+  if (isRtl) {
+    const primaryName = arabicCandidate || rawFull || 'مرشح بدون اسم';
+    const alt = englishCandidate;
+    const secondaryName =
+      alt && normalizeArabicText(alt) !== normalizeArabicText(primaryName) ? alt : null;
+    return { primaryName, secondaryName };
+  }
+
+  const primaryName = englishCandidate || rawFull || arabicCandidate || 'Unnamed Candidate';
+  const alt = explicitAr || (hasArabic(rawFull) ? rawFull : '');
+  const secondaryName =
+    alt && normalizeArabicText(alt) !== normalizeArabicText(primaryName) ? alt : null;
+  return { primaryName, secondaryName };
+}
+

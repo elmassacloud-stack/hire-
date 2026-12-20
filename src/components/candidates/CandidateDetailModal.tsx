@@ -78,7 +78,7 @@ interface CandidateDetailModalProps {
   candidate: Candidate | null;
   onClose: () => void;
   onOpenMatchModal?: (candidate: Candidate) => void;
-  initialFocusSection?: 'interview_questions' | null;
+  initialFocusSection?: 'interview_questions' | 'cv_preview' | null;
 }
 
 export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
@@ -104,6 +104,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
   const [formData, setFormData] = useState<Candidate | null>(candidate);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [newStatus, setNewStatus] = useState<RecruitmentStatus>(
     candidate?.recruitmentStatus || 'New Application'
   );
@@ -174,6 +175,12 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
       const timer = setTimeout(() => {
         scrollToInterviewQuestions();
       }, 140);
+      return () => clearTimeout(timer);
+    }
+    if (initialFocusSection === 'cv_preview' && candidate?.id) {
+      const timer = setTimeout(() => {
+        void handleViewOriginalCV();
+      }, 80);
       return () => clearTimeout(timer);
     }
   }, [initialFocusSection, candidate?.id]);
@@ -357,12 +364,20 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
   const handleDeleteCandidate = async () => {
     if (!candidate) return;
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       await deleteCandidate(candidate.id);
       setShowDeleteConfirm(false);
+      setDeleteError(null);
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete candidate:', err);
+      setDeleteError(
+        err?.message ||
+          (language === 'ar'
+            ? 'تعذر حذف المرشح. يرجى المحاولة مرة أخرى.'
+            : 'Failed to delete candidate. Please try again.')
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -1712,10 +1727,19 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                 </span>
               </div>
 
+              {deleteError && (
+                <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-[11px] text-amber-900 dark:text-amber-200 font-semibold">
+                  {deleteError}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowDeleteConfirm(false)}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setShowDeleteConfirm(false);
+                  }}
                   disabled={isDeleting}
                   className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold"
                 >

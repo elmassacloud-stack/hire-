@@ -83,7 +83,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
   });
 }
 
-async function getFirebaseBearerToken(): Promise<string> {
+export async function getFirebaseBearerToken(): Promise<string> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('يجب تسجيل الدخول بحساب Firebase أولاً للوصول إلى ملفات السير الذاتية.');
@@ -251,6 +251,7 @@ export async function fetchCvBlobFromR2(
       url,
       {
         method: 'GET',
+        cache: 'no-store',
         headers: {
           Authorization: `Bearer ${token}`,
         },

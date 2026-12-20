@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   Loader2,
   FileDown,
+  ShieldCheck,
 } from 'lucide-react';
 import { Candidate, CandidateCategory } from '../../types';
 import { downloadCandidatesListPdf } from '../../services/pdfService';
@@ -35,12 +36,14 @@ import {
 } from '../../utils/categoryClassifier';
 import {
   formatArabicCandidateName,
+  getCandidateDisplayNames,
   translateArabicRole,
   translateArabicCompany,
 } from '../../utils/arabicTranslationUtils';
 import { ReclassifyModal } from './ReclassifyModal';
 import { AdvancedCandidateFilterBar } from './AdvancedCandidateFilterBar';
 import { countActiveFilters } from '../../utils/candidateFilterEngine';
+import { AdminBackupPanel } from '../common/AdminBackupModal';
 
 interface CandidatesViewProps {
   onSelectCandidate: (candidate: Candidate) => void;
@@ -77,6 +80,7 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
 
   // Reclassify Modal State
   const [reclassifyingCandidate, setReclassifyingCandidate] = useState<Candidate | null>(null);
+  const [showBackupModal, setShowBackupModal] = useState<boolean>(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   // Accordion open/close state for each of the departments (+ other)
@@ -270,23 +274,33 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
   // Candidate Delete states (Single & Bulk)
   const [candidateToDelete, setCandidateToDelete] = useState<Candidate | null>(null);
   const [isDeletingCandidate, setIsDeletingCandidate] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState<boolean>(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState<boolean>(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
 
   const confirmDeleteCandidate = async () => {
     if (!candidateToDelete) return;
     setIsDeletingCandidate(true);
+    setDeleteError(null);
     try {
       const candidateName = candidateToDelete.fullName;
       await deleteCandidate(candidateToDelete.id);
       setCandidateToDelete(null);
+      setDeleteError(null);
       setSuccessToast(
         language === 'ar'
           ? `تم حذف المرشح "${candidateName}" وسيرته الذاتية نهائياً من قاعدة بيانات Firebase.`
           : `Candidate "${candidateName}" and CV records were deleted permanently from Firebase.`
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error('Delete error:', err);
+      setDeleteError(
+        err?.message ||
+          (language === 'ar'
+            ? 'تعذر حذف المرشح. يرجى المحاولة مرة أخرى.'
+            : 'Failed to delete candidate. Please try again.')
+      );
     } finally {
       setIsDeletingCandidate(false);
     }
@@ -295,18 +309,26 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
   const confirmBulkDelete = async () => {
     if (selectedCandidateIds.length === 0) return;
     setIsBulkDeleting(true);
+    setBulkDeleteError(null);
     try {
       const count = selectedCandidateIds.length;
       await bulkDeleteCandidates(selectedCandidateIds);
       setShowBulkDeleteModal(false);
+      setBulkDeleteError(null);
       clearSelection();
       setSuccessToast(
         language === 'ar'
           ? `تم حذف ${count} من المرشحين وبياناتهم وسيرهم الذاتية نهائياً من Firebase.`
           : `Successfully deleted ${count} candidates and their CV records permanently from Firebase.`
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error('Bulk delete error:', err);
+      setBulkDeleteError(
+        err?.message ||
+          (language === 'ar'
+            ? 'تعذر حذف بعض أو كل المرشحين المحددين. يرجى المحاولة مرة أخرى.'
+            : 'Failed to delete selected candidates. Please try again.')
+      );
     } finally {
       setIsBulkDeleting(false);
     }
@@ -415,6 +437,25 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
                     : isRtl
                     ? 'إصدار تقرير PDF'
                     : 'Export PDF'}
+                </span>
+              </button>
+            )}
+
+            {/* Admin-Only Full Backup Button (Excel + JSON + R2 ZIP) */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowBackupModal(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold transition-colors shadow-xs"
+                title={
+                  isRtl
+                    ? 'تصدير نسخة احتياطية كاملة (Excel + ملفات R2 في ZIP)'
+                    : 'Export full backup (Excel + R2 CV files in ZIP)'
+                }
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>
+                  {isRtl ? 'تصدير نسخة احتياطية كاملة' : 'Full Backup'}
                 </span>
               </button>
             )}
@@ -756,17 +797,24 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
 
                                   {/* Candidate Name & Role */}
                                   <td className="py-3 px-3">
-                                    <button
-                                      onClick={() => onSelectCandidate(cand)}
-                                      className="text-left rtl:text-right font-bold text-slate-900 dark:text-white hover:text-blue-700 dark:hover:text-sky-400 hover:underline block"
-                                    >
-                                      {isRtl ? formatArabicCandidateName(cand) : cand.fullName}
-                                    </button>
-                                    {isRtl && cand.fullName && !(/[\u0600-\u06FF]/.test(cand.fullName)) && (
-                                      <span className="text-[10px] text-slate-400 dark:text-slate-500 font-sans block leading-tight">
-                                        {cand.fullName}
-                                      </span>
-                                    )}
+                                    {(() => {
+                                      const { primaryName, secondaryName } = getCandidateDisplayNames(cand, isRtl);
+                                      return (
+                                        <>
+                                          <button
+                                            onClick={() => onSelectCandidate(cand)}
+                                            className="text-left rtl:text-right font-bold text-slate-900 dark:text-white hover:text-blue-700 dark:hover:text-sky-400 hover:underline block"
+                                          >
+                                            {primaryName}
+                                          </button>
+                                          {secondaryName && (
+                                            <span className="text-[10px] text-slate-400 dark:text-slate-500 font-sans block leading-tight">
+                                              {secondaryName}
+                                            </span>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
                                     <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
                                       {isRtl
                                         ? translateArabicRole(cand.currentJobTitle)
@@ -1001,17 +1049,24 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
 
                         {/* Candidate Name & Role */}
                         <td className="py-3.5 px-3">
-                          <button
-                            onClick={() => onSelectCandidate(cand)}
-                            className="text-left rtl:text-right font-bold text-slate-900 dark:text-white hover:text-blue-700 dark:hover:text-sky-400 hover:underline block"
-                          >
-                            {isRtl ? formatArabicCandidateName(cand) : cand.fullName}
-                          </button>
-                          {isRtl && cand.fullName && !(/[\u0600-\u06FF]/.test(cand.fullName)) && (
-                            <span className="text-[10px] text-slate-400 dark:text-slate-500 font-sans block leading-tight">
-                              {cand.fullName}
-                            </span>
-                          )}
+                          {(() => {
+                            const { primaryName, secondaryName } = getCandidateDisplayNames(cand, isRtl);
+                            return (
+                              <>
+                                <button
+                                  onClick={() => onSelectCandidate(cand)}
+                                  className="text-left rtl:text-right font-bold text-slate-900 dark:text-white hover:text-blue-700 dark:hover:text-sky-400 hover:underline block"
+                                >
+                                  {primaryName}
+                                </button>
+                                {secondaryName && (
+                                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-sans block leading-tight">
+                                    {secondaryName}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
                             {isRtl
                               ? translateArabicRole(cand.currentJobTitle)
@@ -1282,10 +1337,19 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
               </span>
             </div>
 
+            {deleteError && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-xs text-amber-900 dark:text-amber-200 font-semibold">
+                {deleteError}
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setCandidateToDelete(null)}
+                onClick={() => {
+                  setDeleteError(null);
+                  setCandidateToDelete(null);
+                }}
                 disabled={isDeletingCandidate}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors disabled:opacity-50"
               >
@@ -1343,10 +1407,19 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
               </span>
             </div>
 
+            {bulkDeleteError && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-xs text-amber-900 dark:text-amber-200 font-semibold">
+                {bulkDeleteError}
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setShowBulkDeleteModal(false)}
+                onClick={() => {
+                  setBulkDeleteError(null);
+                  setShowBulkDeleteModal(false);
+                }}
                 disabled={isBulkDeleting}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors disabled:opacity-50"
               >
@@ -1377,6 +1450,11 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Admin-Only Full Backup Modal */}
+      {isAdmin && showBackupModal && (
+        <AdminBackupPanel variant="modal" onClose={() => setShowBackupModal(false)} />
       )}
     </div>
   );

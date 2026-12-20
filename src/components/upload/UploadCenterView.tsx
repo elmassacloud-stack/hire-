@@ -16,9 +16,14 @@ import {
   SlidersHorizontal,
   X,
   Cloud,
+  AlertTriangle,
+  UserCheck,
+  UserPlus,
+  Loader2,
 } from 'lucide-react';
 import { CandidateCategory, JobVacancy } from '../../types';
 import { CATEGORIES_CONFIG } from '../../utils/categoryClassifier';
+import { getDuplicateReasonLabel } from '../../utils/duplicateDetector';
 
 export function mapVacancyToCategory(v: JobVacancy): CandidateCategory {
   const text = `${v.jobTitle} ${v.department} ${v.jobDescription}`.toLowerCase();
@@ -94,6 +99,7 @@ export const UploadCenterView: React.FC = () => {
     queuedCount,
     processingCount,
     completedInQueueCount,
+    duplicateCount,
     failedCount,
     unextractedInQueueCount,
     addFilesToQueue,
@@ -102,6 +108,9 @@ export const UploadCenterView: React.FC = () => {
     processQueueItem,
     startBatchProcessing,
     retryCloudUpload,
+    ignoreDuplicateItem,
+    updateExistingFromDuplicate,
+    saveDuplicateAsSeparate,
     removeFromQueue,
     clearCompletedFromQueue,
     deleteAllPendingFromCloud,
@@ -312,6 +321,7 @@ export const UploadCenterView: React.FC = () => {
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                 {completedInQueueCount} مكتمل · {processingCount} جارٍ الاستخراج · {queuedCount} في
                 الانتظار
+                {duplicateCount > 0 ? ` · ${duplicateCount} مكرر بانتظار القرار` : ''}
                 {failedCount > 0 ? ` · ${failedCount} فشل` : ''}
                 {isSavingToCloud && savingToCloudCount > 0
                   ? ` · جارٍ حفظ ${savingToCloudCount} في Cloudflare R2`
@@ -393,20 +403,33 @@ export const UploadCenterView: React.FC = () => {
           <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
             {queue.map(item => {
               const currentItemKey = `cat_${item.targetCategory || selectedCategory}`;
-              const savedName = item.extractedCandidate?.fullName || item.extractedCandidateName;
+              const isDuplicate = item.status === 'duplicate_pending' && Boolean(item.duplicateInfo);
+              const dup = item.duplicateInfo;
+              const isHighConfDup = dup?.confidence === 'high';
+              const savedName =
+                item.status === 'completed'
+                  ? item.extractedCandidate?.fullName || item.extractedCandidateName
+                  : undefined;
               const savedJob =
-                item.extractedCandidate?.appliedJobTitle || item.extractedAppliedJobTitle;
+                item.status === 'completed'
+                  ? item.extractedCandidate?.appliedJobTitle || item.extractedAppliedJobTitle
+                  : undefined;
 
               return (
                 <div
                   key={item.id}
-                  className="py-3.5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3"
+                  className="py-3.5 space-y-3"
                 >
+                  <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     <div
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                         item.status === 'completed'
                           ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : isDuplicate
+                          ? isHighConfDup
+                            ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                            : 'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400'
                           : item.status === 'failed'
                           ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400'
                           : item.status === 'processing'
@@ -416,6 +439,8 @@ export const UploadCenterView: React.FC = () => {
                     >
                       {item.status === 'completed' ? (
                         <CheckCircle2 className="w-5 h-5" />
+                      ) : isDuplicate ? (
+                        <AlertTriangle className="w-5 h-5" />
                       ) : item.status === 'failed' ? (
                         <AlertCircle className="w-5 h-5" />
                       ) : item.status === 'processing' ? (
@@ -527,6 +552,18 @@ export const UploadCenterView: React.FC = () => {
                         تم بنجاح
                       </span>
                     )}
+                    {isDuplicate && dup && (
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-1 rounded-md flex items-center gap-1 shrink-0 ${
+                          isHighConfDup
+                            ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30'
+                            : 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        {getDuplicateReasonLabel(dup, isAr)}
+                      </span>
+                    )}
                     {item.status === 'failed' && (
                       <button
                         type="button"
@@ -541,7 +578,7 @@ export const UploadCenterView: React.FC = () => {
 
                     <button
                       type="button"
-                      disabled={item.status === 'processing'}
+                      disabled={item.status === 'processing' || item.isResolvingDuplicate}
                       onClick={() => void removeFromQueue(item.id)}
                       className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0 disabled:opacity-30"
                       title={
@@ -557,6 +594,120 @@ export const UploadCenterView: React.FC = () => {
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                  </div>
+
+                  {/* Inline Duplicate Decision Panel (0 auto-writes until user chooses) */}
+                  {isDuplicate && dup && (
+                    <div
+                      className={`rounded-xl p-3.5 border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                        isHighConfDup
+                          ? 'bg-rose-50/70 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30'
+                          : 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30'
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                          <span
+                            className={`font-bold ${
+                              isHighConfDup
+                                ? 'text-rose-800 dark:text-rose-200'
+                                : 'text-amber-900 dark:text-amber-200'
+                            }`}
+                          >
+                            {isAr
+                              ? 'لم يتم الحفظ تلقائياً في Firestore — يتطابق مع:'
+                              : 'Not auto-saved to Firestore — matches:'}
+                          </span>
+                          <span className="font-extrabold text-slate-900 dark:text-white">
+                            {isAr
+                              ? dup.matchedCandidateNameAr || dup.matchedCandidateName
+                              : dup.matchedCandidateNameEn || dup.matchedCandidateName}
+                          </span>
+                          {dup.matchedCandidateNameAr &&
+                            dup.matchedCandidateNameEn &&
+                            dup.matchedCandidateNameAr !== dup.matchedCandidateNameEn && (
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                ({isAr ? dup.matchedCandidateNameEn : dup.matchedCandidateNameAr})
+                              </span>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span className="font-semibold text-[#0F2942] dark:text-sky-300">
+                            {isAr ? 'القسم:' : 'Department:'}{' '}
+                            {isAr ? dup.matchedDepartmentLabelAr : dup.matchedDepartmentLabelEn}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span>
+                            {dup.source === 'database'
+                              ? isAr
+                                ? 'موجود في قاعدة المرشحين'
+                                : 'Exists in database'
+                              : isAr
+                              ? 'موجود في نفس الدفعة الحالية'
+                              : 'Exists in current batch'}
+                          </span>
+                          {dup.matchedPhone && (
+                            <>
+                              <span className="text-slate-400">·</span>
+                              <span dir="ltr" className="font-mono">
+                                {dup.matchedPhone}
+                              </span>
+                            </>
+                          )}
+                          {dup.matchedEmail && (
+                            <>
+                              <span className="text-slate-400">·</span>
+                              <span dir="ltr" className="font-mono truncate max-w-[200px]">
+                                {dup.matchedEmail}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={item.isResolvingDuplicate}
+                          onClick={() => void ignoreDuplicateItem(item.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 transition-colors disabled:opacity-50"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'تجاهل / عدم الحفظ' : 'Ignore / Do Not Save'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={item.isResolvingDuplicate}
+                          onClick={() => void updateExistingFromDuplicate(item.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#0F2942] hover:bg-[#173B5E] dark:bg-sky-600 dark:hover:bg-sky-500 text-white transition-colors disabled:opacity-50"
+                        >
+                          {item.isResolvingDuplicate ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <UserCheck className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isAr ? 'تحديث بيانات المرشح الحالي' : 'Update Existing Candidate'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={item.isResolvingDuplicate}
+                          onClick={() => void saveDuplicateAsSeparate(item.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50"
+                        >
+                          {item.isResolvingDuplicate ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <UserPlus className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isAr ? 'حفظ كمرشح منفصل' : 'Save as Separate'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

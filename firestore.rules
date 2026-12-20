@@ -154,6 +154,7 @@ service cloud.firestore {
           'educationLevel', 'university', 'graduationYear', 'graduationGrade',
           'technicalSkills', 'softwareSkills', 'constructionExperience', 'projectExperience',
           'certifications', 'languages', 'currentSalary', 'expectedSalary', 'noticePeriod',
+          'fullNameAr', 'fullNameEn', 'searchKeywords',
           'fullNameArabic', 'totalExperienceFormattedArabic', 'qualificationAndUniversityArabic',
           'currentRoleAndCompanyArabic', 'coursesAndCertificationsArabic', 'careerHistoryWithPeriodsArabic',
           'r2Key', 'fileUrl', 'fileType', 'department',
@@ -177,6 +178,9 @@ service cloud.firestore {
         && data.createdAt.size() <= 50
         && data.updatedAt is string
         && data.updatedAt.size() <= 50
+        && (!('fullNameAr' in data) || data.fullNameAr == null || (data.fullNameAr is string && data.fullNameAr.size() <= 200))
+        && (!('fullNameEn' in data) || data.fullNameEn == null || (data.fullNameEn is string && data.fullNameEn.size() <= 200))
+        && (!('searchKeywords' in data) || data.searchKeywords == null || (data.searchKeywords is list && data.searchKeywords.size() <= 60))
         && (!('r2Key' in data) || data.r2Key == null || (data.r2Key is string && data.r2Key.size() <= 500))
         && (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 1000))
         && (!('fileType' in data) || data.fileType == null || (data.fileType is string && data.fileType.size() <= 100))
@@ -184,6 +188,7 @@ service cloud.firestore {
         && (!('fileName' in data) || data.fileName == null || (data.fileName is string && data.fileName.size() <= 255))
         && (!('mimeType' in data) || data.mimeType == null || (data.mimeType is string && data.mimeType.size() <= 100))
         && (!('totalChunks' in data) || (data.totalChunks is int && data.totalChunks >= 0 && data.totalChunks <= 100))
+        && (!('cvBase64Data' in data) || data.cvBase64Data == null || (data.cvBase64Data is string && data.cvBase64Data.size() == 0))
         && (!('hrNotes' in data) || data.hrNotes == null || (data.hrNotes is string && data.hrNotes.size() <= 4000))
         && (!('interviewDate' in data) || data.interviewDate == null || (data.interviewDate is string && data.interviewDate.size() <= 50))
         && (!('interviewerName' in data) || data.interviewerName == null || (data.interviewerName is string && data.interviewerName.size() <= 150))
@@ -520,27 +525,18 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------
-    // 3b. Candidate CV File Chunks Collection (Separated Base64 Storage)
+    // 3b. Candidate CV File Chunks Collection (READ/DELETE LEGACY ONLY)
+    // Writes are permanently disabled — CV binaries are stored exclusively in Cloudflare R2.
     // -------------------------------------------------------------
     match /candidateFiles/{chunkId} {
       allow get: if isSignedIn() && isValidId(chunkId) && isAuthorizedUser();
       allow list: if isSignedIn() && isAdmin();
 
-      // Atomic creation guaranteed via existsAfter on parent candidate document
-      allow create: if isSignedIn()
-        && isValidId(chunkId)
-        && isValidCandidateFileChunk(incoming(), chunkId)
-        && isRecruiter()
-        && existsAfter(/databases/$(database)/documents/candidates/$(incoming().candidateId));
+      // Permanently disabled to prevent Base64 PDF chunk write spikes in Firestore
+      allow create: if false;
+      allow update: if false;
 
-      allow update: if isSignedIn()
-        && isValidId(chunkId)
-        && isValidCandidateFileChunk(incoming(), chunkId)
-        && incoming().candidateId == existing().candidateId
-        && incoming().index == existing().index
-        && isRecruiter();
-
-      // Allow recruiters (and admins via isRecruiter) to delete chunks when replacing or deleting a CV
+      // Allow recruiters (and admins via isRecruiter) to delete legacy chunks when cleaning up old records
       allow delete: if isSignedIn() && isValidId(chunkId) && isRecruiter();
     }
 

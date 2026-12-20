@@ -31,7 +31,7 @@ const MainContent: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   const [inspectedCandidate, setInspectedCandidate] = useState<Candidate | null>(null);
-  const [modalInitialSection, setModalInitialSection] = useState<'interview_questions' | null>(null);
+  const [modalInitialSection, setModalInitialSection] = useState<'interview_questions' | 'cv_preview' | null>(null);
   const [matchingCandidate, setMatchingCandidate] = useState<Candidate | null>(null);
 
   const liveInspectedCandidate = inspectedCandidate
@@ -103,7 +103,7 @@ const MainContent: React.FC = () => {
 
   const handleOpenCandidate = (
     cand: Candidate,
-    focusSection: 'interview_questions' | null = null
+    focusSection: 'interview_questions' | 'cv_preview' | null = null
   ) => {
     setModalInitialSection(focusSection);
     setInspectedCandidate(cand);
@@ -112,7 +112,11 @@ const MainContent: React.FC = () => {
   return (
     <div className="h-screen bg-[#F4F6F9] dark:bg-[#090F1A] text-slate-900 dark:text-slate-100 flex flex-col selection:bg-sky-200 selection:text-[#0F2942] dark:selection:bg-sky-500/30 dark:selection:text-sky-100 overflow-hidden transition-colors duration-200">
       {/* Top Corporate Header */}
-      <Header onToggleSidebar={() => setSidebarOpen(!sidebarOpen)} />
+      <Header
+        onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
+        onSelectCandidate={cand => handleOpenCandidate(cand, null)}
+        onViewCandidateCv={cand => handleOpenCandidate(cand, 'cv_preview')}
+      />
 
       {/* Main Layout Area */}
       <div className="flex-1 flex overflow-hidden relative">

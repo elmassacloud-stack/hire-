@@ -279,7 +279,20 @@ export const CV_EXTRACTION_SCHEMA = {
       items: { type: Type.STRING },
       description: 'Languages spoken and written (e.g., Arabic, English)',
     },
-    // Arabic Resume Analysis Report Fields (Must ALWAYS be generated in Arabic, even for English CVs)
+    // Bilingual Search & Arabic Resume Analysis Report Fields (Must ALWAYS be populated even for monolingual CVs)
+    fullNameAr: {
+      type: Type.STRING,
+      description: 'Candidate full name ALWAYS in Arabic script (translated/transliterated if the CV is in English, e.g. "محمد أحمد علي")',
+    },
+    fullNameEn: {
+      type: Type.STRING,
+      description: 'Candidate full name ALWAYS in English/Latin letters (transliterated if the CV is in Arabic, e.g. "Mohamed Ahmed Ali")',
+    },
+    searchKeywords: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Up to 40 concise bilingual search keywords (both Arabic and English) covering job title, department, core specialization, and top skills/software (e.g. ["مهندس مكتب فني", "Technical Office Engineer", "حصر كميات", "Quantity Surveying", "AutoCAD", "أوتوكاد", "Revit", "ريفيت"])',
+    },
     fullNameArabic: {
       type: Type.STRING,
       description: 'Full candidate name translated/transliterated into Arabic (e.g. د. أحمد حافظ يس عيسوي or م. طارق منصور النجار)',
@@ -317,6 +330,9 @@ export const CV_EXTRACTION_SCHEMA = {
   },
   required: [
     'fullName',
+    'fullNameAr',
+    'fullNameEn',
+    'searchKeywords',
     'previousCompanies',
     'technicalSkills',
     'softwareSkills',
@@ -345,9 +361,12 @@ STRICT INSTRUCTIONS:
 2. If salary, notice period, or location is not explicitly stated, mark as null or add to missingFields.
 3. Calculate total and relevant experience years objectively from employment dates. Handle overlapping positions without double counting.
 4. Support Arabic, English, and bilingual CVs seamlessly.
-5. ARABIC EXECUTIVE RESUME ANALYSIS REPORT FIELDS (MANDATORY):
-   Even if the CV is 100% in English, you MUST generate and populate the following Arabic fields using standard, professional Arabic engineering/contracting terms:
-   - fullNameArabic: The candidate name in Arabic (e.g. "د. أحمد حافظ يس عيسوي", "م. طارق منصور النجار", "أحمد السعيد محمد").
+5. BILINGUAL SEARCH & ARABIC EXECUTIVE RESUME ANALYSIS REPORT FIELDS (MANDATORY):
+   Even if the CV is 100% in Arabic OR 100% in English, you MUST ALWAYS populate BOTH names and bilingual search keywords:
+   - fullNameAr: ALWAYS populate the candidate's full name in Arabic script (transliterate/translate from English if the CV is in English, e.g. "محمد أحمد علي").
+   - fullNameEn: ALWAYS populate the candidate's full name in English/Latin letters (transliterate from Arabic if the CV is in Arabic, e.g. "Mohamed Ahmed Ali").
+   - searchKeywords: Provide 15–40 concise, deduplicated keywords covering BOTH Arabic AND English equivalents of the candidate's job title(s), department, engineering/administrative specialization, and top technical/software skills (e.g. "مهندس موقع", "Site Engineer", "محاسب", "Accountant", "أوتوكاد", "AutoCAD", "بريمافيرا", "Primavera P6", "حصر كميات", "QS").
+   - fullNameArabic: The candidate name in Arabic (match fullNameAr, may include academic/engineering title if stated, e.g. "د. أحمد حافظ يس عيسوي", "م. طارق منصور النجار").
    - totalExperienceFormattedArabic: Formatted Arabic experience (e.g. "45+ سنة", "15 سنة", "10 سنوات").
    - qualificationAndUniversityArabic: Arabic qualification summary with years and university (e.g. "بكالوريوس هندسة مدنية (1980) + دبلوم (1984) + ماجستير (1989) + دكتوراه في الهندسة المدنية (1995) - جامعة القاهرة").
    - currentRoleAndCompanyArabic: Arabic current job and company (e.g. "مدير المشروعات - شركة بلدوزر للمقاولات العامة").

@@ -54,7 +54,7 @@ import {
   downloadDepartmentPlacementPdf,
   downloadVacancyMatchPdf,
 } from '../../services/pdfService';
-import { uploadCvToR2 } from '../../services/r2Service';
+import { uploadCvToR2, getFirebaseBearerToken } from '../../services/r2Service';
 
 interface MatchingViewProps {
   initialCandidate?: Candidate | null;
@@ -82,7 +82,6 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
     evaluateMatch,
     matches,
     saveCandidate,
-    updateCandidateStatus,
   } = useRecruitment();
   const { employees, convertCandidateToEmployee, saveEmployee } = useEvaluation();
   const { currentUser, canEditCandidates } = useAuth();
@@ -329,9 +328,13 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
     try {
       const base64 = await fileToBase64(file);
 
+      const idToken = await getFirebaseBearerToken();
       const extractRes = await fetch('/api/extract-cv', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           fileBase64: base64,
           mimeType,
@@ -354,10 +357,41 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
         department: detectedCat,
       });
 
+      const resolvedName = (data.fullName || file.name.replace(/\.[^.]+$/, '')).slice(0, 200);
+      const resolvedNameAr = (
+        data.fullNameAr ||
+        data.fullNameArabic ||
+        formatArabicCandidateName({ fullName: resolvedName })
+      )
+        .trim()
+        .slice(0, 200);
+      const resolvedNameEn = (
+        data.fullNameEn ||
+        (!/[\u0600-\u06FF]/.test(resolvedName) ? resolvedName : '')
+      )
+        .trim()
+        .slice(0, 200) || null;
+      const resolvedKeywords = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(data.searchKeywords) ? data.searchKeywords : []),
+            data.appliedJobTitle || '',
+            data.currentJobTitle || '',
+            data.currentRoleAndCompanyArabic || '',
+            r2Upload.department || detectedCat,
+          ]
+            .map(k => (typeof k === 'string' ? k.trim().slice(0, 100) : ''))
+            .filter(Boolean)
+        )
+      ).slice(0, 60);
+
       const newCandidate: Candidate = {
         id: candidateId,
         candidateId,
-        fullName: data.fullName || file.name.replace(/\.[^.]+$/, ''),
+        fullName: resolvedName,
+        fullNameAr: resolvedNameAr,
+        fullNameEn: resolvedNameEn,
+        searchKeywords: resolvedKeywords,
         phone: data.phone,
         email: data.email,
         currentLocation: data.currentLocation,
@@ -382,7 +416,7 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
         currentSalary: data.currentSalary,
         expectedSalary: data.expectedSalary,
         noticePeriod: data.noticePeriod,
-        fullNameArabic: data.fullNameArabic || formatArabicCandidateName({ fullName: data.fullName }),
+        fullNameArabic: resolvedNameAr,
         totalExperienceFormattedArabic:
           data.totalExperienceFormattedArabic ||
           (data.totalExperienceYears ? `${data.totalExperienceYears} سنة` : null),
@@ -422,7 +456,7 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
           : 'Candidate saved — analyzing best-fit departments with AI...'
       );
 
-      await saveCandidate(newCandidate);
+      await saveCandidate(newCandidate, { skipAuditLog: true });
       setSelectedCandidateId(newCandidate.id);
 
       // Immediately run AI Department Placement on the newly uploaded candidate!
@@ -522,14 +556,12 @@ export const MatchingView: React.FC<MatchingViewProps> = ({ initialCandidate }) 
       await saveCandidate(updatedCandidate);
 
       if (params.action === 'shortlist') {
-        await updateCandidateStatus(updatedCandidate.id, 'Shortlisted', mergedNotes);
         showToast(
           isRtl
             ? `تم تسكين «${candDisplayName}» في قسم «${deptLabel}» وإدراجه في القائمة المختصرة بنجاح.`
             : `"${candDisplayName}" assigned to "${deptLabel}" and moved to Shortlisted.`
         );
       } else if (params.action === 'hire_employee') {
-        await updateCandidateStatus(updatedCandidate.id, 'Hired', mergedNotes);
 
         if (existingEmployeeRecord) {
           // Update existing employee's department & job title

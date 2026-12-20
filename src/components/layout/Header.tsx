@@ -14,14 +14,21 @@ import {
   Sun,
   Moon,
 } from 'lucide-react';
-import { UserRole } from '../../types';
+import { UserRole, Candidate } from '../../types';
+import { GlobalHeaderSearch } from './GlobalHeaderSearch';
 import almasaSquareLogo from '../../assets/images/almasa_square_icon_1796899592236.jpg';
 
 interface HeaderProps {
   onToggleSidebar: () => void;
+  onSelectCandidate: (candidate: Candidate) => void;
+  onViewCandidateCv: (candidate: Candidate) => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
+export const Header: React.FC<HeaderProps> = ({
+  onToggleSidebar,
+  onSelectCandidate,
+  onViewCandidateCv,
+}) => {
   const { language, toggleLanguage, t, isRtl } = useLanguage();
   const { isDark, toggleTheme } = useTheme();
   const { currentUser, isPrimaryAdmin, signOut } = useAuth();
@@ -49,9 +56,9 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
 
   return (
     <header className="sticky top-0 z-30 bg-[#0F2942] dark:bg-[#0B1526] text-white shadow-sm border-b border-[#1D4063] dark:border-slate-800/90 transition-colors duration-200">
-      <div className="px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-        {/* Left: Mobile Toggle & Brand Emblem */}
-        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+      <div className="px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+        {/* Start: Mobile Toggle & Brand Emblem */}
+        <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0 min-w-0">
           <button
             onClick={onToggleSidebar}
             className="md:hidden p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white transition-colors border border-white/10"
@@ -60,9 +67,9 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
             <Menu className="w-5 h-5" />
           </button>
 
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {/* Official Square AL MASA App Icon */}
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl overflow-hidden bg-white shadow-md shadow-slate-950/40 ring-1 ring-white/30 shrink-0 transition-transform duration-200 hover:scale-[1.03]">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl overflow-hidden bg-white shadow-md shadow-slate-950/40 ring-1 ring-white/30 shrink-0 transition-transform duration-200 hover:scale-[1.03]">
               <img
                 src={almasaSquareLogo}
                 alt="AL MASA Construction & Design"
@@ -76,19 +83,26 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
                 <span className="font-extrabold text-sm sm:text-base tracking-wide text-white leading-none truncate">
                   {isAr ? 'الماسة للتوظيف' : 'ALMASA'}
                 </span>
-                <span className="hidden sm:inline-block text-[10px] font-bold tracking-wider px-2 py-0.5 rounded-md bg-sky-400/15 text-[#8CCCF0] border border-sky-400/30 shrink-0">
+                <span className="hidden lg:inline-block text-[10px] font-bold tracking-wider px-2 py-0.5 rounded-md bg-sky-400/15 text-[#8CCCF0] border border-sky-400/30 shrink-0">
                   HIRING
                 </span>
               </div>
-              <p className="text-[11px] text-slate-300/90 hidden md:block truncate mt-0.5">
+              <p className="text-[11px] text-slate-300/90 hidden xl:block truncate mt-0.5">
                 {t.companyTagline}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Right: Theme Switcher, Language Switcher & Authenticated User Profile */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        {/* Center / End Controls: Persistent Global Bilingual Search + Utilities */}
+        <div className="flex items-center justify-end gap-2 sm:gap-2.5 flex-1 min-w-0">
+          <GlobalHeaderSearch
+            onSelectCandidate={onSelectCandidate}
+            onViewCandidateCv={onViewCandidateCv}
+          />
+
+          {/* Utilities: Theme Switcher, Language Switcher & Authenticated User Profile */}
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           {/* Light / Dark Mode Switcher */}
           <button
             type="button"
@@ -108,14 +122,14 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
             {isDark ? (
               <>
                 <Sun className="w-4 h-4 text-amber-300 shrink-0" />
-                <span className="hidden sm:inline text-slate-100">
+                <span className="hidden lg:inline text-slate-100">
                   {isAr ? 'نهاري' : 'Light'}
                 </span>
               </>
             ) : (
               <>
                 <Moon className="w-4 h-4 text-[#8CCCF0] shrink-0" />
-                <span className="hidden sm:inline text-slate-100">
+                <span className="hidden lg:inline text-slate-100">
                   {isAr ? 'ليلي' : 'Dark'}
                 </span>
               </>
@@ -145,7 +159,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
               ) : (
                 <Shield className="w-3.5 h-3.5 text-[#8CCCF0] shrink-0" />
               )}
-              <div className="text-left rtl:text-right hidden sm:block">
+              <div className="text-left rtl:text-right hidden lg:block">
                 <p className="font-bold leading-tight text-[11px]">
                   {roleLabels[currentRole]?.[language] || currentRole}
                 </p>
@@ -273,6 +287,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
             ) : (
               <UserCheck className="w-4 h-4" />
             )}
+          </div>
           </div>
         </div>
       </div>

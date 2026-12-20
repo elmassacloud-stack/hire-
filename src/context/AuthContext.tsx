@@ -191,7 +191,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lastLogin: now,
         };
 
-        // Ensure primary admin doc exists or sync login metadata on authorizedEmails
+        const loginSyncKey = `almasa_login_synced_${fbUser.uid}`;
+        let alreadySyncedThisSession = false;
+        try {
+          alreadySyncedThisSession = sessionStorage.getItem(loginSyncKey) === '1';
+        } catch {
+          // ignore
+        }
+
+        // Ensure primary admin doc exists on first login; throttle login metadata sync to once per browser session
         if (isPrimary && !authDoc) {
           await saveAuthorizedEmail({
             email: PRIMARY_ADMIN_EMAIL,
@@ -206,12 +214,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: now,
             lastLogin: now,
           });
-        } else if (authDoc) {
-          await updateAuthorizedEmailLoginMeta(cleanEmail, fbUser.uid);
+          await saveUserToFirestore(userProfile);
+          try {
+            sessionStorage.setItem(loginSyncKey, '1');
+          } catch {
+            // ignore
+          }
+        } else if (!alreadySyncedThisSession) {
+          if (authDoc) {
+            await updateAuthorizedEmailLoginMeta(cleanEmail, fbUser.uid);
+          }
+          await saveUserToFirestore(userProfile);
+          try {
+            sessionStorage.setItem(loginSyncKey, '1');
+          } catch {
+            // ignore
+          }
         }
-
-        // Sync user profile in users/{uid}
-        await saveUserToFirestore(userProfile);
 
         setAuthError(null);
         setAuthNotice(null);

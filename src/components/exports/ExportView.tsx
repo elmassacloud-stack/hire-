@@ -17,11 +17,12 @@ import {
 } from 'lucide-react';
 import { downloadCandidatesExcel } from '../../services/excelService';
 import { downloadCandidatesListPdf } from '../../services/pdfService';
+import { AdminBackupPanel } from '../common/AdminBackupModal';
 
 export const ExportView: React.FC = () => {
   const { t, language } = useLanguage();
   const { filteredCandidates, candidates, selectedCandidateIds } = useRecruitment();
-  const { canExportExcel } = useAuth();
+  const { canExportExcel, isAdmin } = useAuth();
 
   const [exportScope, setExportScope] = useState<'filtered' | 'selected'>('filtered');
   const [includeSummary, setIncludeSummary] = useState<boolean>(true);
@@ -396,6 +397,9 @@ export const ExportView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Admin-Only Full Backup Card (Excel + JSON + R2 ZIP) */}
+      {isAdmin && <AdminBackupPanel variant="card" />}
     </div>
   );
 };
