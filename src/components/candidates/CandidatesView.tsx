@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useRecruitment } from '../../context/RecruitmentContext';
+import { useDepartments, MergedDepartment } from '../../context/DepartmentsContext';
 import { useAuth } from '../../context/AuthContext';
 import {
   Search,
@@ -25,13 +26,12 @@ import {
   FileDown,
   ShieldCheck,
 } from 'lucide-react';
-import { Candidate, CandidateCategory } from '../../types';
+import { Candidate, CandidateCategory, SubDepartmentItem } from '../../types';
 import { downloadCandidatesListPdf } from '../../services/pdfService';
 import {
-  CATEGORIES_CONFIG,
+  CategoryMeta,
   detectCandidateCategory,
   getCategoryMeta,
-  getCategoryTitle,
   renderCategoryIcon,
 } from '../../utils/categoryClassifier';
 import {
@@ -48,6 +48,86 @@ import { AdminBackupPanel } from '../common/AdminBackupModal';
 interface CandidatesViewProps {
   onSelectCandidate: (candidate: Candidate) => void;
   onOpenMatchModal: (candidate: Candidate) => void;
+}
+
+const CUSTOM_DEPT_META_BASE: Omit<CategoryMeta, 'id' | 'titleAr' | 'titleEn' | 'descriptionAr' | 'descriptionEn'> = {
+  iconName: 'FolderKanban',
+  badgeBg: 'bg-sky-50 dark:bg-sky-500/15',
+  badgeText: 'text-sky-800 dark:text-sky-300',
+  borderColor: 'border-sky-200 dark:border-sky-500/30',
+  accentBg: 'bg-sky-600 dark:bg-sky-500',
+  accentText: 'text-sky-600 dark:text-sky-400',
+};
+
+function getMergedDeptMeta(dept: MergedDepartment): CategoryMeta {
+  if (dept.isBuiltIn) {
+    const base = getCategoryMeta(dept.id);
+    return {
+      ...base,
+      titleAr: dept.titleAr || base.titleAr,
+      titleEn: dept.titleEn || base.titleEn,
+      descriptionAr: dept.descriptionAr || base.descriptionAr,
+      descriptionEn: base.descriptionEn || dept.descriptionAr,
+    };
+  }
+  return {
+    id: dept.id,
+    titleAr: dept.titleAr,
+    titleEn: dept.titleEn || dept.titleAr,
+    descriptionAr: dept.descriptionAr || '',
+    descriptionEn: dept.descriptionAr || '',
+    ...CUSTOM_DEPT_META_BASE,
+  };
+}
+
+function normalizeSearchToken(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const SUB_SPECIALIZATION_ALIASES: Record<string, string[]> = {
+  civil: ['مدني', 'مدنيه', 'civil', 'انشائي', 'انشائيه', 'structural'],
+  architectural: ['معماري', 'معماريه', 'عماره', 'architect', 'architectural', 'architecture'],
+  electrical: ['كهرباء', 'كهربا', 'كهربائي', 'كهربائيه', 'electric', 'electrical'],
+  mechanical: ['ميكانيكا', 'ميكانيك', 'ميكانيكي', 'ميكانيكيه', 'mechanical', 'hvac', 'plumbing'],
+};
+
+function candidateMatchesSubDepartment(cand: Candidate, sub: SubDepartmentItem): boolean {
+  const haystack = normalizeSearchToken(
+    [
+      cand.appliedJobTitle || '',
+      cand.currentJobTitle || '',
+      cand.department || '',
+      cand.currentRoleAndCompanyArabic || '',
+      cand.qualificationAndUniversityArabic || '',
+      cand.educationLevel || '',
+      cand.constructionExperience || '',
+    ].join(' ')
+  );
+  if (!haystack) return false;
+
+  const terms = new Set<string>();
+  const arNorm = normalizeSearchToken(sub.titleAr || '');
+  const enNorm = normalizeSearchToken(sub.titleEn || '');
+  if (arNorm) terms.add(arNorm);
+  if (enNorm) terms.add(enNorm);
+
+  const subIdKey = (sub.id || '').toLowerCase();
+  const aliases = SUB_SPECIALIZATION_ALIASES[subIdKey];
+  if (aliases) {
+    aliases.forEach(a => terms.add(normalizeSearchToken(a)));
+  }
+
+  for (const term of terms) {
+    if (term && haystack.includes(term)) return true;
+  }
+  return false;
 }
 
 export const CandidatesView: React.FC<CandidatesViewProps> = ({
@@ -74,23 +154,42 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
     getMatchScoreForCandidate,
   } = useRecruitment();
   const { canEditCandidates, canExportExcel, isAdmin } = useAuth();
+  const { allDepartments, getSubDepartments, getDepartmentDisplayTitle } = useDepartments();
 
   // View mode: 'accordion' (default requested) or 'table'
   const [viewMode, setViewMode] = useState<'accordion' | 'table'>('accordion');
+
+  // Optional sub-department (specialization) filter inside the selected main department
+  const [activeSubFilter, setActiveSubFilter] = useState<string | null>(null);
 
   // Reclassify Modal State
   const [reclassifyingCandidate, setReclassifyingCandidate] = useState<Candidate | null>(null);
   const [showBackupModal, setShowBackupModal] = useState<boolean>(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
-  // Accordion open/close state for each of the departments (+ other)
+  // Accordion open/close state for each department (built-in + custom)
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
-    CATEGORIES_CONFIG.forEach(c => {
+    allDepartments.forEach(c => {
       initial[c.id] = true; // All open by default so users see their candidates
     });
     return initial;
   });
+
+  // Ensure newly loaded custom departments default to expanded
+  useEffect(() => {
+    setExpandedCategories(prev => {
+      let changed = false;
+      const next = { ...prev };
+      allDepartments.forEach(d => {
+        if (next[d.id] === undefined) {
+          next[d.id] = true;
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [allDepartments]);
 
   // Table pagination state (for flat table view)
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -105,15 +204,26 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
   useEffect(() => {
     if (activeCategoryFilter !== 'all') {
       setExpandedCategories(prev => ({ ...prev, [activeCategoryFilter]: true }));
+    } else {
+      setActiveSubFilter(null);
     }
     setCurrentPage(1);
   }, [activeCategoryFilter, filters, searchQuery]);
+
+  // Reset sub-filter if selected specialization no longer belongs to active department
+  useEffect(() => {
+    if (activeCategoryFilter === 'all' || !activeSubFilter) return;
+    const subs = getSubDepartments(activeCategoryFilter);
+    if (!subs.some(s => s.id === activeSubFilter)) {
+      setActiveSubFilter(null);
+    }
+  }, [activeCategoryFilter, activeSubFilter, getSubDepartments]);
 
   // Quick department change via inline dropdown
   const handleQuickReclassify = async (cand: Candidate, newCat: CandidateCategory) => {
     try {
       await reclassifyCandidate(cand.id, newCat);
-      const catTitle = getCategoryTitle(newCat, language);
+      const catTitle = getDepartmentDisplayTitle(newCat, language === 'en' ? 'en' : 'ar');
       showToast(
         isRtl
           ? `تم نقل المرشح "${cand.fullName}" إلى قسم "${catTitle}" بنجاح.`
@@ -129,21 +239,24 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
     setTimeout(() => setSuccessToast(null), 4000);
   };
 
-  // Group candidates by category based on detection or explicit category
+  // Active department sub-departments (shown as Chips/Pills when a department is clicked)
+  const activeSubDepartments = useMemo(() => {
+    if (activeCategoryFilter === 'all') return [];
+    return getSubDepartments(activeCategoryFilter);
+  }, [activeCategoryFilter, getSubDepartments]);
+
+  const activeSubObject = useMemo(
+    () => activeSubDepartments.find(s => s.id === activeSubFilter) || null,
+    [activeSubDepartments, activeSubFilter]
+  );
+
+  // Group candidates by category (including dynamic custom departments)
   const candidatesByCategory = useMemo(() => {
-    const map: Record<CandidateCategory, Candidate[]> = {
-      technical_office: [],
-      site_engineer: [],
-      document_controller: [],
-      accountant: [],
-      storekeeper: [],
-      management: [],
-      surveyor: [],
-      HR: [],
-      administrative: [],
-      security_hse: [],
-      other: [],
-    };
+    const map: Record<string, Candidate[]> = {};
+    allDepartments.forEach(d => {
+      map[d.id] = [];
+    });
+    if (!map.other) map.other = [];
 
     filteredCandidates.forEach(cand => {
       const cat = cand.category || detectCandidateCategory(cand);
@@ -155,19 +268,30 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
     });
 
     return map;
-  }, [filteredCandidates]);
+  }, [filteredCandidates, allDepartments]);
+
+  // Count candidates per sub-department inside the currently selected department (in-memory)
+  const subDepartmentCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (activeCategoryFilter === 'all' || activeSubDepartments.length === 0) return counts;
+    const pool = candidatesByCategory[activeCategoryFilter] || [];
+    activeSubDepartments.forEach(sub => {
+      counts[sub.id] = pool.filter(c => candidateMatchesSubDepartment(c, sub)).length;
+    });
+    return counts;
+  }, [activeCategoryFilter, activeSubDepartments, candidatesByCategory]);
 
   // Overall candidate counts by category from unfiltered pool for badge statistics
   const totalCountsByCategory = useMemo(() => {
     const counts: Record<string, number> = {};
-    CATEGORIES_CONFIG.forEach(c => (counts[c.id] = 0));
+    allDepartments.forEach(c => (counts[c.id] = 0));
 
     candidates.forEach(cand => {
       const cat = cand.category || detectCandidateCategory(cand);
       counts[cat] = (counts[cat] || 0) + 1;
     });
     return counts;
-  }, [candidates]);
+  }, [candidates, allDepartments]);
 
   // Toggle individual accordion
   const toggleAccordion = (catId: string) => {
@@ -180,7 +304,7 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
   // Expand all accordions
   const expandAll = () => {
     const updated: Record<string, boolean> = {};
-    CATEGORIES_CONFIG.forEach(c => {
+    allDepartments.forEach(c => {
       updated[c.id] = true;
     });
     setExpandedCategories(updated);
@@ -189,17 +313,19 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
   // Collapse all accordions
   const collapseAll = () => {
     const updated: Record<string, boolean> = {};
-    CATEGORIES_CONFIG.forEach(c => {
+    allDepartments.forEach(c => {
       updated[c.id] = false;
     });
     setExpandedCategories(updated);
   };
 
-  // Candidates narrowed by active Sidebar department sub-tab
+  // Candidates narrowed by active department card + optional sub-department chip
   const visibleCandidates = useMemo(() => {
     if (activeCategoryFilter === 'all') return filteredCandidates;
-    return candidatesByCategory[activeCategoryFilter] || [];
-  }, [activeCategoryFilter, filteredCandidates, candidatesByCategory]);
+    const deptPool = candidatesByCategory[activeCategoryFilter] || [];
+    if (!activeSubObject) return deptPool;
+    return deptPool.filter(c => candidateMatchesSubDepartment(c, activeSubObject));
+  }, [activeCategoryFilter, filteredCandidates, candidatesByCategory, activeSubObject]);
 
   // Table pagination calculations
   const totalPages = Math.ceil(visibleCandidates.length / pageSize) || 1;
@@ -251,8 +377,12 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
       const deptTitle =
         activeCategoryFilter !== 'all'
           ? isRtl
-            ? `تقرير مرشحي قسم: ${getCategoryTitle(activeCategoryFilter, 'ar')}`
-            : `Candidates Report — ${getCategoryTitle(activeCategoryFilter, 'en')}`
+            ? `تقرير مرشحي قسم: ${getDepartmentDisplayTitle(activeCategoryFilter, 'ar')}${
+                activeSubObject ? ` - ${activeSubObject.titleAr}` : ''
+              }`
+            : `Candidates Report — ${getDepartmentDisplayTitle(activeCategoryFilter, 'en')}${
+                activeSubObject ? ` - ${activeSubObject.titleEn || activeSubObject.titleAr}` : ''
+              }`
           : undefined;
       await downloadCandidatesListPdf({
         candidates: candidatesToExport,
@@ -359,16 +489,30 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
                 {visibleCandidates.length}
               </span>
               {activeCategoryFilter !== 'all' && (() => {
-                const activeMeta = getCategoryMeta(activeCategoryFilter);
+                const activeDept = allDepartments.find(d => d.id === activeCategoryFilter);
+                const activeMeta = activeDept
+                  ? getMergedDeptMeta(activeDept)
+                  : getCategoryMeta(activeCategoryFilter);
+                const subText = activeSubObject
+                  ? isRtl
+                    ? activeSubObject.titleAr
+                    : activeSubObject.titleEn || activeSubObject.titleAr
+                  : null;
                 return (
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border ${activeMeta.badgeBg} ${activeMeta.badgeText} ${activeMeta.borderColor}`}
                   >
                     {renderCategoryIcon(activeMeta.iconName, 'w-3.5 h-3.5')}
-                    <span>{isRtl ? activeMeta.titleAr.trim() : activeMeta.titleEn.trim()}</span>
+                    <span>
+                      {isRtl ? activeMeta.titleAr.trim() : activeMeta.titleEn.trim()}
+                      {subText ? ` · ${subText}` : ''}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setActiveCategoryFilter('all')}
+                      onClick={() => {
+                        setActiveCategoryFilter('all');
+                        setActiveSubFilter(null);
+                      }}
                       className="ms-0.5 hover:opacity-70"
                       title={isRtl ? 'عرض جميع الأقسام' : 'Show all departments'}
                     >
@@ -531,7 +675,10 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveCategoryFilter('all')}
+            onClick={() => {
+              setActiveCategoryFilter('all');
+              setActiveSubFilter(null);
+            }}
             className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all self-start sm:self-center ${
               activeCategoryFilter === 'all'
                 ? 'bg-[#0F2942] dark:bg-sky-600 text-white border-[#0F2942] dark:border-sky-500 shadow-xs'
@@ -553,18 +700,20 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-          {CATEGORIES_CONFIG.map(cat => {
-            const isSelected = activeCategoryFilter === cat.id;
-            const totalCount = totalCountsByCategory[cat.id] || 0;
-            const matchedCount = candidatesByCategory[cat.id]?.length || 0;
+          {allDepartments.map(dept => {
+            const cat = getMergedDeptMeta(dept);
+            const isSelected = activeCategoryFilter === dept.id;
+            const totalCount = totalCountsByCategory[dept.id] || 0;
+            const matchedCount = candidatesByCategory[dept.id]?.length || 0;
             const displayCount = hasActiveFilters ? matchedCount : totalCount;
             return (
               <button
-                key={cat.id}
+                key={dept.id}
                 type="button"
-                onClick={() =>
-                  setActiveCategoryFilter(isSelected ? 'all' : cat.id)
-                }
+                onClick={() => {
+                  setActiveSubFilter(null);
+                  setActiveCategoryFilter(isSelected ? 'all' : dept.id);
+                }}
                 className={`p-3 rounded-xl border text-xs text-start transition-all flex items-center justify-between gap-2 ${
                   isSelected
                     ? 'border-[#0F2942] dark:border-sky-400 bg-[#0F2942]/5 dark:bg-sky-500/15 text-[#0F2942] dark:text-white font-bold ring-1 ring-[#0F2942] dark:ring-sky-400/50 shadow-2xs'
@@ -597,6 +746,56 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
             );
           })}
         </div>
+
+        {/* Sub-Specializations Chips/Pills (shown ONLY when clicking a main department with sub-departments) */}
+        {activeCategoryFilter !== 'all' && activeSubDepartments.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2 animate-in fade-in duration-200">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 me-1">
+              {isRtl ? 'التخصص الفرعي:' : 'Specialization:'}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSubFilter(null);
+                setCurrentPage(1);
+              }}
+              className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all inline-flex items-center gap-1.5 ${
+                activeSubFilter === null
+                  ? 'bg-[#0F2942] dark:bg-sky-500 text-white border-[#0F2942] dark:border-sky-500 shadow-2xs'
+                  : 'bg-white dark:bg-[#0D1627] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0F2942]/50 dark:hover:border-sky-400/50 hover:text-[#0F2942] dark:hover:text-white'
+              }`}
+            >
+              <span>{isRtl ? 'عام / الكل' : 'All'}</span>
+              <span className="text-[10px] opacity-80 tabular-nums">
+                ({(candidatesByCategory[activeCategoryFilter] || []).length})
+              </span>
+            </button>
+
+            {activeSubDepartments.map(sub => {
+              const isSubSelected = activeSubFilter === sub.id;
+              const subCount = subDepartmentCounts[sub.id] || 0;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveSubFilter(isSubSelected ? null : sub.id);
+                    setCurrentPage(1);
+                  }}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all inline-flex items-center gap-1.5 ${
+                    isSubSelected
+                      ? 'bg-[#0F2942] dark:bg-sky-500 text-white border-[#0F2942] dark:border-sky-500 shadow-2xs'
+                      : 'bg-white dark:bg-[#0D1627] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0F2942]/50 dark:hover:border-sky-400/50 hover:text-[#0F2942] dark:hover:text-white'
+                  }`}
+                >
+                  <span>{isRtl ? sub.titleAr : sub.titleEn || sub.titleAr}</span>
+                  <span className="text-[10px] opacity-80 tabular-nums">({subCount})</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* ======================================================== */}
@@ -608,8 +807,8 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               {isRtl
-                ? 'تصنيف المرشحين حسب الأقسام التسعة المعتمدة بشركة الماسة:'
-                : 'Candidates categorized into ALMASA approved departments:'}
+                ? `تصنيف المرشحين حسب الأقسام المعتمدة بشركة الماسة (${allDepartments.length} قسم):`
+                : `Candidates categorized into ALMASA approved departments (${allDepartments.length}):`}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -631,10 +830,15 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
           </div>
 
           {/* Render Categories Accordions */}
-          {CATEGORIES_CONFIG.filter(
-            cat => activeCategoryFilter === 'all' || activeCategoryFilter === cat.id
-          ).map(category => {
-            const catCandidates = candidatesByCategory[category.id] || [];
+          {allDepartments.filter(
+            dept => activeCategoryFilter === 'all' || activeCategoryFilter === dept.id
+          ).map(dept => {
+            const category = getMergedDeptMeta(dept);
+            const rawCatCandidates = candidatesByCategory[category.id] || [];
+            const catCandidates =
+              activeCategoryFilter === category.id && activeSubObject
+                ? rawCatCandidates.filter(c => candidateMatchesSubDepartment(c, activeSubObject))
+                : rawCatCandidates;
             const isExpanded = !!expandedCategories[category.id];
 
             // Don't show 'other' accordion if it has 0 candidates and not actively chosen
@@ -913,7 +1117,7 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
                                         className="text-[11px] py-1 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131F35] font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 focus:outline-hidden focus:ring-1 focus:ring-[#0F2942] dark:focus:ring-sky-400 max-w-[130px] truncate"
                                         title={t.candidates.reclassify}
                                       >
-                                        {CATEGORIES_CONFIG.map(c => (
+                                        {allDepartments.map(c => (
                                           <option key={c.id} value={c.id}>
                                             {isRtl ? c.titleAr : c.titleEn}
                                           </option>
@@ -1017,6 +1221,7 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
                         onClick={() => {
                           resetFilters();
                           setActiveCategoryFilter('all');
+                          setActiveSubFilter(null);
                         }}
                         className="mt-2 text-xs text-blue-600 dark:text-sky-400 hover:underline font-bold"
                       >
@@ -1085,7 +1290,7 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
                               }
                               className="text-[11px] py-1 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131F35] font-semibold text-slate-700 dark:text-slate-200 max-w-[130px] truncate"
                             >
-                              {CATEGORIES_CONFIG.map(c => (
+                              {allDepartments.map(c => (
                                 <option key={c.id} value={c.id}>
                                   {isRtl ? c.titleAr : c.titleEn}
                                 </option>

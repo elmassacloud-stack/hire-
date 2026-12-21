@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useRecruitment } from '../../context/RecruitmentContext';
+import { useDepartments } from '../../context/DepartmentsContext';
 import { useAuth } from '../../context/AuthContext';
 import { Candidate, CandidateCategory } from '../../types';
 import {
-  CATEGORIES_CONFIG,
   detectCandidateCategory,
-  getCategoryTitle,
+  getCategoryMeta,
   renderCategoryIcon,
 } from '../../utils/categoryClassifier';
 import {
@@ -28,6 +28,7 @@ export const ReclassifyModal: React.FC<ReclassifyModalProps> = ({
 }) => {
   const { t, language, isRtl } = useLanguage();
   const { reclassifyCandidate } = useRecruitment();
+  const { allDepartments, getDepartmentDisplayTitle } = useDepartments();
   const { canEditCandidates } = useAuth();
 
   const currentCat = candidate ? candidate.category || detectCandidateCategory(candidate) : 'other';
@@ -46,7 +47,7 @@ export const ReclassifyModal: React.FC<ReclassifyModalProps> = ({
     setError(null);
     try {
       await reclassifyCandidate(candidate.id, selectedCat);
-      const newTitle = getCategoryTitle(selectedCat, language);
+      const newTitle = getDepartmentDisplayTitle(selectedCat, language === 'en' ? 'en' : 'ar');
       onSuccess?.(candidate.fullName, newTitle);
       onClose();
     } catch (err: any) {
@@ -90,7 +91,7 @@ export const ReclassifyModal: React.FC<ReclassifyModalProps> = ({
             {isRtl ? 'القسم الحالي:' : 'Current Department:'}
           </span>
           <span className="font-bold text-[#0F2942] dark:text-sky-200 px-2.5 py-1 rounded-md bg-white dark:bg-[#131F35] border border-slate-200 dark:border-slate-700 shadow-2xs">
-            {getCategoryTitle(currentCat, language)}
+            {getDepartmentDisplayTitle(currentCat, language === 'en' ? 'en' : 'ar')}
           </span>
         </div>
 
@@ -101,14 +102,18 @@ export const ReclassifyModal: React.FC<ReclassifyModalProps> = ({
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {CATEGORIES_CONFIG.map(cat => {
-              const isSelected = selectedCat === cat.id;
-              const isCurrent = currentCat === cat.id;
+            {allDepartments.map(dept => {
+              const builtInMeta = dept.isBuiltIn ? getCategoryMeta(dept.id) : null;
+              const badgeBg = builtInMeta?.badgeBg || 'bg-sky-50 dark:bg-sky-500/15';
+              const badgeText = builtInMeta?.badgeText || 'text-sky-800 dark:text-sky-300';
+              const iconName = builtInMeta?.iconName || 'FolderKanban';
+              const isSelected = selectedCat === dept.id;
+              const isCurrent = currentCat === dept.id;
 
               return (
                 <div
-                  key={cat.id}
-                  onClick={() => setSelectedCat(cat.id)}
+                  key={dept.id}
+                  onClick={() => setSelectedCat(dept.id)}
                   className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 text-start ${
                     isSelected
                       ? 'border-[#0F2942] dark:border-sky-400 bg-sky-50/70 dark:bg-sky-500/15 ring-2 ring-[#0F2942]/15 dark:ring-sky-400/20 shadow-2xs'
@@ -116,15 +121,15 @@ export const ReclassifyModal: React.FC<ReclassifyModalProps> = ({
                   }`}
                 >
                   <div
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${cat.badgeBg} ${cat.badgeText}`}
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${badgeBg} ${badgeText}`}
                   >
-                    {renderCategoryIcon(cat.iconName, 'w-4 h-4')}
+                    {renderCategoryIcon(iconName, 'w-4 h-4')}
                   </div>
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {isRtl ? cat.titleAr : cat.titleEn}
+                        {isRtl ? dept.titleAr : dept.titleEn}
                       </span>
                       {isSelected && (
                         <span className="w-4 h-4 rounded-full bg-[#0F2942] dark:bg-sky-500 text-white flex items-center justify-center shrink-0">
@@ -133,7 +138,9 @@ export const ReclassifyModal: React.FC<ReclassifyModalProps> = ({
                       )}
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                      {isRtl ? cat.descriptionAr : cat.descriptionEn}
+                      {isRtl
+                        ? dept.descriptionAr || builtInMeta?.descriptionAr || ''
+                        : builtInMeta?.descriptionEn || dept.descriptionAr || ''}
                     </p>
                     {isCurrent && (
                       <span className="inline-block mt-1 text-[10px] text-blue-700 dark:text-sky-300 bg-blue-100/70 dark:bg-sky-500/20 px-1.5 py-0.5 rounded font-medium">
