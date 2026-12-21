@@ -1,6 +1,7 @@
 import { auth } from '../lib/firebase';
 
 const HR_FILES_API_PREFIX = '/api/hr-files';
+const HR_FILES_LIST_ENDPOINT = '/api/hr-files-list';
 const ALLOWED_R2_PREFIX = 'hr/cvs/';
 const UPLOAD_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -14,6 +15,23 @@ export interface R2UploadResult {
   department: string;
   size: number;
   etag: string | null;
+}
+
+export interface R2FileListEntry {
+  key: string;
+  fileName: string;
+  department: string;
+  size: number;
+  uploadedAt: string;
+  contentType: string | null;
+  etag: string | null;
+}
+
+export interface R2ListResult {
+  prefix: string;
+  count: number;
+  truncated: boolean;
+  files: R2FileListEntry[];
 }
 
 /**
@@ -352,5 +370,79 @@ export async function deleteCvFromR2(r2Key: string): Promise<void> {
     throw err instanceof Error
       ? err
       : new Error('فشل حذف الملف من Cloudflare R2.');
+  }
+}
+
+/**
+ * Lists CV object metadata strictly confined to `hr/cvs/` via the authenticated
+ * Worker endpoint `GET /api/hr-files-list`.
+ */
+export async function listCvFilesInR2(): Promise<R2ListResult> {
+  try {
+    const token = await getFirebaseBearerToken();
+
+    const response = await fetchWithTimeout(
+      HR_FILES_LIST_ENDPOINT,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      REQUEST_TIMEOUT_MS,
+      'انتهت مهلة فحص ملفات Cloudflare R2 (30 ثانية).'
+    );
+
+    if (!response.ok) {
+      const errMsg = await parseErrorMessage(
+        response,
+        'تعذر فحص الملفات المحفوظة في Cloudflare R2'
+      );
+      console.error('[R2Service] List returned non-2xx status:', {
+        url: HR_FILES_LIST_ENDPOINT,
+        status: response.status,
+        error: errMsg,
+      });
+      throw new Error(errMsg);
+    }
+
+    const data = (await response.json()) as {
+      success?: boolean;
+      prefix?: string;
+      count?: number;
+      truncated?: boolean;
+      files?: R2FileListEntry[];
+      error?: string;
+    };
+
+    if (!data || data.success === false || !Array.isArray(data.files)) {
+      throw new Error(data?.error || 'استجابة غير صالحة عند فحص ملفات Cloudflare R2.');
+    }
+
+    // Defensive client-side confinement check matching Worker rules
+    const safeFiles = data.files.filter(
+      entry =>
+        entry &&
+        typeof entry.key === 'string' &&
+        entry.key.startsWith(ALLOWED_R2_PREFIX) &&
+        entry.key.length > ALLOWED_R2_PREFIX.length &&
+        !entry.key.endsWith('/') &&
+        !entry.key.includes('\\') &&
+        !entry.key.includes('\0') &&
+        !entry.key.split('/').some(seg => seg === '..' || seg === '.')
+    );
+
+    return {
+      prefix: data.prefix || ALLOWED_R2_PREFIX,
+      count: safeFiles.length,
+      truncated: Boolean(data.truncated),
+      files: safeFiles,
+    };
+  } catch (err) {
+    console.error('[R2Service] Listing Cloudflare R2 files failed:', err);
+    throw err instanceof Error
+      ? err
+      : new Error('فشل فحص الملفات من Cloudflare R2.');
   }
 }

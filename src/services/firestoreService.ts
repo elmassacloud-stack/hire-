@@ -21,6 +21,7 @@ import {
   AuditLog,
   AppUser,
   AuthorizedEmail,
+  DepartmentConfig,
 } from '../types';
 import { KNOWN_DEMO_CANDIDATE_IDS, DEMO_VACANCIES } from '../data/demoData';
 
@@ -647,6 +648,90 @@ export async function saveJobVacancyToFirestore(vacancy: JobVacancy): Promise<vo
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `jobVacancies/${jobId}`);
+  }
+}
+
+export async function deleteJobVacancyFromFirestore(jobId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'jobVacancies', jobId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `jobVacancies/${jobId}`);
+  }
+}
+
+// -------------------------------------------------------------
+// Departments & Sub-Departments Configuration
+// -------------------------------------------------------------
+export async function fetchDepartments(): Promise<DepartmentConfig[]> {
+  try {
+    const q = query(collection(db, 'departments'), limit(100));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map(d => {
+      const data = d.data() as Partial<DepartmentConfig>;
+      return {
+        id: d.id,
+        deptId: data.deptId || d.id,
+        titleAr: data.titleAr || d.id,
+        titleEn: data.titleEn || '',
+        descriptionAr: data.descriptionAr || '',
+        isBuiltInOverride: Boolean(data.isBuiltInOverride),
+        sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : undefined,
+        subDepartments: Array.isArray(data.subDepartments) ? data.subDepartments : [],
+        createdAt: data.createdAt || '',
+        updatedAt: data.updatedAt || '',
+        updatedBy: data.updatedBy || '',
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'departments');
+    return [];
+  }
+}
+
+export async function saveDepartmentConfigToFirestore(
+  config: DepartmentConfig
+): Promise<DepartmentConfig> {
+  const deptId = (config.deptId || config.id).trim().slice(0, 50);
+  const nowIso = new Date().toISOString();
+  const safeSubs = (config.subDepartments || [])
+    .slice(0, 40)
+    .filter(s => s && typeof s.id === 'string' && typeof s.titleAr === 'string' && s.titleAr.trim())
+    .map(s => ({
+      id: s.id.trim().slice(0, 50),
+      titleAr: s.titleAr.trim().slice(0, 100),
+      titleEn: (s.titleEn || '').trim().slice(0, 100),
+    }));
+
+  const payload: DepartmentConfig = {
+    id: deptId,
+    deptId,
+    titleAr: config.titleAr.trim().slice(0, 100),
+    titleEn: (config.titleEn || '').trim().slice(0, 100),
+    descriptionAr: (config.descriptionAr || '').trim().slice(0, 500),
+    isBuiltInOverride: Boolean(config.isBuiltInOverride),
+    ...(typeof config.sortOrder === 'number'
+      ? { sortOrder: Math.max(0, Math.min(1000, config.sortOrder)) }
+      : {}),
+    subDepartments: safeSubs,
+    createdAt: config.createdAt || nowIso,
+    updatedAt: nowIso,
+    updatedBy: (config.updatedBy || auth.currentUser?.email || 'hr_staff').slice(0, 150),
+  };
+
+  try {
+    await setDoc(doc(db, 'departments', deptId), payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `departments/${deptId}`);
+    return payload;
+  }
+}
+
+export async function deleteDepartmentConfigFromFirestore(deptId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'departments', deptId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `departments/${deptId}`);
   }
 }
 

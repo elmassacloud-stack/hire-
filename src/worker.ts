@@ -31,9 +31,22 @@ export interface R2PutOptionsLike {
   customMetadata?: Record<string, string>;
 }
 
+export interface R2ListOptionsLike {
+  prefix?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface R2ObjectsLike {
+  objects: R2ObjectLike[];
+  truncated: boolean;
+  cursor?: string;
+}
+
 export interface R2BucketLike {
   get(key: string): Promise<R2ObjectBodyLike | null>;
   head(key: string): Promise<R2ObjectLike | null>;
+  list(options?: R2ListOptionsLike): Promise<R2ObjectsLike>;
   put(
     key: string,
     value: ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | Blob,
@@ -78,9 +91,11 @@ interface FirebaseJwtPayload {
 }
 
 const API_PREFIX = '/api/hr-files';
+const HR_FILES_LIST_PATH = '/api/hr-files-list';
 const EXTRACT_CV_PATH = '/api/extract-cv';
 const HEALTH_PATH = '/api/health';
 const ALLOWED_R2_PREFIX = 'hr/cvs/';
+const MAX_LIST_PAGES = 10;
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_EXTRACT_BODY_BYTES = 35 * 1024 * 1024; // 35 MB JSON body (Base64 overhead)
 const DEFAULT_FIREBASE_PROJECT_ID = 'arcane-anagram-vxtlg';
@@ -639,6 +654,156 @@ async function handleHrFilesRequest(request: Request, env: Env): Promise<Respons
   }
 }
 
+function isSafeConfinedCvKey(key: string): boolean {
+  if (
+    !key ||
+    !key.startsWith(ALLOWED_R2_PREFIX) ||
+    key.length <= ALLOWED_R2_PREFIX.length ||
+    key.endsWith('/') ||
+    key.includes('\\') ||
+    key.includes('\0') ||
+    /[\x00-\x1f\x7f]/.test(key)
+  ) {
+    return false;
+  }
+  return !key.split('/').some((seg) => seg === '..' || seg === '.');
+}
+
+async function handleHrFilesListRequest(request: Request, env: Env): Promise<Response> {
+  const corsHeaders = buildCorsHeaders(request, env);
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse(
+      { success: false, error: `Method ${request.method} not allowed. Use GET.` },
+      405,
+      corsHeaders
+    );
+  }
+
+  // 1. Always authenticate first (401 on missing/invalid/expired token, 403 on unverified email)
+  let authResult: { ok: true; uid: string } | { ok: false; status: 401 | 403; error: string };
+  try {
+    authResult = await verifyFirebaseBearerToken(request, env);
+  } catch {
+    return jsonResponse(
+      { success: false, error: 'Unable to verify authentication credentials.' },
+      503,
+      corsHeaders
+    );
+  }
+
+  if (!authResult.ok) {
+    return jsonResponse(
+      { success: false, error: authResult.error },
+      authResult.status,
+      corsHeaders
+    );
+  }
+
+  // 2. Block any attempt to override the prefix outside hr/cvs/
+  const url = new URL(request.url);
+  const requestedPrefix = url.searchParams.get('prefix');
+  if (requestedPrefix !== null) {
+    const trimmed = requestedPrefix.trim();
+    if (
+      !trimmed.startsWith(ALLOWED_R2_PREFIX) ||
+      trimmed.includes('\\') ||
+      trimmed.includes('\0') ||
+      trimmed.split('/').some((seg) => seg === '..' || seg === '.')
+    ) {
+      return jsonResponse(
+        { success: false, error: 'Access denied: listing is strictly confined to hr/cvs/.' },
+        403,
+        corsHeaders
+      );
+    }
+  }
+
+  if (request.method === 'HEAD') {
+    const headers = new Headers(corsHeaders);
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    return new Response(null, { status: 200, headers });
+  }
+
+  // 3. List objects exclusively under the hardcoded `hr/cvs/` prefix with safe pagination cap
+  try {
+    const files: Array<{
+      key: string;
+      fileName: string;
+      department: string;
+      size: number;
+      uploadedAt: string;
+      contentType: string | null;
+      etag: string | null;
+    }> = [];
+
+    let cursor: string | undefined;
+    let truncated = false;
+
+    for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      const listing = await env.R2_BUCKET.list({
+        prefix: ALLOWED_R2_PREFIX,
+        limit: 1000,
+        cursor,
+      });
+
+      for (const obj of listing.objects || []) {
+        if (!isSafeConfinedCvKey(obj.key)) continue;
+
+        const relativePath = obj.key.slice(ALLOWED_R2_PREFIX.length);
+        const parts = relativePath.split('/').filter(Boolean);
+        const department = parts.length > 1 ? parts[0] : 'other';
+        const fileName = parts[parts.length - 1] || extractSafeFileName(obj.key);
+
+        files.push({
+          key: obj.key,
+          fileName,
+          department,
+          size: typeof obj.size === 'number' ? obj.size : 0,
+          uploadedAt:
+            obj.uploaded instanceof Date
+              ? obj.uploaded.toISOString()
+              : new Date(obj.uploaded || Date.now()).toISOString(),
+          contentType: sanitizeContentType(obj.httpMetadata?.contentType) ?? null,
+          etag: obj.httpEtag || obj.etag || null,
+        });
+      }
+
+      if (listing.truncated && listing.cursor) {
+        cursor = listing.cursor;
+        truncated = true;
+      } else {
+        truncated = false;
+        break;
+      }
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        prefix: ALLOWED_R2_PREFIX,
+        count: files.length,
+        truncated,
+        files,
+      },
+      200,
+      corsHeaders
+    );
+  } catch (err) {
+    console.error('R2 list operation failed:', err);
+    return jsonResponse(
+      { success: false, error: 'Failed to list files from storage.' },
+      500,
+      corsHeaders
+    );
+  }
+}
+
 const WORKER_CV_EXTRACTION_SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -1096,6 +1261,11 @@ export default {
     // Explicit CV extraction endpoint (POST /api/extract-cv + OPTIONS CORS preflight)
     if (pathname === EXTRACT_CV_PATH || rawPathname === EXTRACT_CV_PATH) {
       return handleExtractCvRequest(request, env);
+    }
+
+    // Authenticated read-only R2 listing endpoint (strictly confined to hr/cvs/)
+    if (pathname === HR_FILES_LIST_PATH || rawPathname === HR_FILES_LIST_PATH) {
+      return handleHrFilesListRequest(request, env);
     }
 
     // Authenticated Cloudflare R2 HR files proxy (strictly confined to hr/cvs/)

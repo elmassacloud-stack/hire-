@@ -8,7 +8,11 @@ import React, {
   useCallback,
 } from 'react';
 import { Candidate, CandidateCategory, ExtractionResultJSON } from '../types';
-import { CATEGORIES_CONFIG, detectCandidateCategory } from '../utils/categoryClassifier';
+import {
+  CATEGORIES_CONFIG,
+  detectCandidateCategory,
+  getSubSpecializationLabel,
+} from '../utils/categoryClassifier';
 import { formatArabicCandidateName } from '../utils/arabicTranslationUtils';
 import {
   detectDuplicateCandidate,
@@ -19,9 +23,12 @@ import {
   uploadCvToR2,
   fetchCvBase64FromR2,
   deleteCvFromR2,
+  listCvFilesInR2,
+  buildR2ApiUrl,
   getFirebaseBearerToken,
 } from '../services/r2Service';
 import { useRecruitment } from './RecruitmentContext';
+import { useDepartments } from './DepartmentsContext';
 import { useAuth } from './AuthContext';
 import { useLanguage } from './LanguageContext';
 
@@ -61,8 +68,13 @@ interface UploadContextType {
   queue: UploadQueueItem[];
   isSavingToCloud: boolean;
   isProcessingQueue: boolean;
+  isSyncingFromR2: boolean;
   selectedCategory: CandidateCategory;
   setSelectedCategory: (cat: CandidateCategory) => void;
+  selectedSubSpecialization: string | null;
+  setSelectedSubSpecialization: (sub: string | null) => void;
+  selectedVacancyId: string | null;
+  setSelectedVacancyId: (id: string | null) => void;
   uploadNotice: string | null;
   clearUploadNotice: () => void;
 
@@ -80,6 +92,12 @@ interface UploadContextType {
 
   // Actions
   addFilesToQueue: (files: FileList | File[]) => void;
+  syncUnextractedFromR2: () => Promise<{
+    scanned: number;
+    recovered: number;
+    alreadyRegistered: number;
+    truncated: boolean;
+  }>;
   applyCurrentTargetToAllPending: () => Promise<void>;
   updateItemTarget: (itemId: string, targetKey: string) => Promise<void>;
   processQueueItem: (item: UploadQueueItem) => Promise<void>;
@@ -127,6 +145,74 @@ function derivePlaceholderNameFromFile(fileName: string): string {
   return (withoutExt || 'سيرة ذاتية قيد الاستخراج').slice(0, 180);
 }
 
+function normalizeKnownR2Keys(rec: Candidate): string[] {
+  const keys: string[] = [];
+  const addKey = (raw?: string | null) => {
+    if (!raw || typeof raw !== 'string') return;
+    let normalized = raw.trim().replace(/^\/+/, '');
+    if (normalized.startsWith('api/hr-files/')) {
+      normalized = normalized.slice('api/hr-files/'.length);
+    }
+    try {
+      normalized = decodeURIComponent(normalized);
+    } catch {
+      // keep raw value if not percent-encoded
+    }
+    if (normalized.startsWith('hr/cvs/')) {
+      keys.push(normalized);
+    }
+  };
+  addKey(rec.r2Key);
+  addKey(rec.cvStoragePath);
+  if (rec.fileUrl && rec.fileUrl.includes('/api/hr-files/')) {
+    const idx = rec.fileUrl.indexOf('/api/hr-files/');
+    addKey(rec.fileUrl.slice(idx + '/api/hr-files/'.length).split('?')[0]);
+  }
+  return keys;
+}
+
+function inferMimeTypeFromFileName(fileName: string, contentType?: string | null): string {
+  if (contentType && contentType !== 'application/octet-stream') {
+    return contentType;
+  }
+  const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+  switch (ext) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'doc':
+      return 'application/msword';
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'txt':
+      return 'text/plain';
+    default:
+      return 'application/pdf';
+  }
+}
+
+function inferCategoryFromDepartmentSegment(
+  segment: string,
+  fallback: CandidateCategory
+): CandidateCategory {
+  const trimmed = (segment || '').trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  const matched = CATEGORIES_CONFIG.find(
+    c =>
+      c.id.toLowerCase() === lower ||
+      c.titleEn.trim().toLowerCase() === lower ||
+      c.titleAr.trim() === trimmed
+  );
+  return matched ? matched.id : fallback;
+}
+
 function pendingRecordToQueueItem(rec: Candidate, isAr: boolean): UploadQueueItem {
   const catMeta = CATEGORIES_CONFIG.find(c => c.id === rec.category);
   const resolvedTitle =
@@ -162,23 +248,29 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const {
     pendingUploadRecords,
     allCandidateRecords,
+    vacancies,
     saveCandidate,
     deleteCandidate,
   } = useRecruitment();
+  const { allDepartments, getSubDepartments, getDepartmentDisplayTitle } = useDepartments();
   const { currentUser } = useAuth();
   const { language } = useLanguage();
   const isAr = language === 'ar';
 
   const [selectedCategory, setSelectedCategory] = useState<CandidateCategory>('technical_office');
+  const [selectedSubSpecialization, setSelectedSubSpecialization] = useState<string | null>(null);
+  const [selectedVacancyId, setSelectedVacancyId] = useState<string | null>(null);
   const [queue, setQueue] = useState<UploadQueueItem[]>([]);
   const [isSavingToCloud, setIsSavingToCloud] = useState<boolean>(false);
   const [isProcessingQueue, setIsProcessingQueue] = useState<boolean>(false);
+  const [isSyncingFromR2, setIsSyncingFromR2] = useState<boolean>(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
 
   const queueRef = useRef<UploadQueueItem[]>(queue);
   const allRecordsRef = useRef<Candidate[]>(allCandidateRecords);
   const savingLockRef = useRef<boolean>(false);
   const processingLockRef = useRef<boolean>(false);
+  const syncingR2LockRef = useRef<boolean>(false);
   const pendingCloudSaveIdsRef = useRef<Set<string>>(new Set());
   // Synchronous store for newly added items/files so drainCloudSaveQueue never waits on React 19 render batching
   const pendingUploadItemsRef = useRef<Map<string, UploadQueueItem>>(new Map());
@@ -203,8 +295,10 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       queueRef.current = [];
       setIsSavingToCloud(false);
       setIsProcessingQueue(false);
+      setIsSyncingFromR2(false);
       savingLockRef.current = false;
       processingLockRef.current = false;
+      syncingR2LockRef.current = false;
       pendingCloudSaveIdsRef.current.clear();
       pendingUploadItemsRef.current.clear();
       inFlightExtractIdsRef.current.clear();
@@ -269,14 +363,47 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const getCurrentDefaultTarget = useCallback(() => {
-    const meta = CATEGORIES_CONFIG.find(c => c.id === selectedCategory);
+    if (selectedVacancyId) {
+      const vac = vacancies.find(v => v.id === selectedVacancyId || v.jobId === selectedVacancyId);
+      if (vac) {
+        return {
+          targetJobId: vac.id,
+          targetJobTitle: vac.jobTitle,
+          targetJobDepartment: vac.department,
+          targetCategory: selectedCategory,
+        };
+      }
+    }
+    const baseTitle = getDepartmentDisplayTitle(selectedCategory, isAr ? 'ar' : 'en');
+    const dynamicSubs = getSubDepartments(selectedCategory);
+    const matchedSub = selectedSubSpecialization
+      ? dynamicSubs.find(s => s.id === selectedSubSpecialization)
+      : undefined;
+    const subLabel = matchedSub
+      ? isAr
+        ? matchedSub.titleAr
+        : matchedSub.titleEn || matchedSub.titleAr
+      : getSubSpecializationLabel(
+          selectedCategory,
+          selectedSubSpecialization,
+          isAr ? 'ar' : 'en'
+        );
+    const fullTitle = subLabel ? `${baseTitle} - ${subLabel}` : baseTitle;
     return {
       targetJobId: null,
-      targetJobTitle: meta ? (isAr ? meta.titleAr : meta.titleEn) : 'Department Assignment',
-      targetJobDepartment: meta ? (isAr ? meta.titleAr : meta.titleEn) : undefined,
+      targetJobTitle: fullTitle,
+      targetJobDepartment: fullTitle,
       targetCategory: selectedCategory,
     };
-  }, [selectedCategory, isAr]);
+  }, [
+    selectedCategory,
+    selectedSubSpecialization,
+    selectedVacancyId,
+    vacancies,
+    isAr,
+    getDepartmentDisplayTitle,
+    getSubDepartments,
+  ]);
 
   // Background pool that immediately uploads newly added files to Cloudflare R2 ONLY.
   // NO Firestore write happens here — Firestore receives exactly ONE lightweight write
@@ -554,10 +681,34 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateItemTarget = useCallback(
     async (itemId: string, targetKey: string) => {
+      if (targetKey.startsWith('vac_')) {
+        const vacId = targetKey.slice('vac_'.length);
+        const vac = vacancies.find(v => v.id === vacId || v.jobId === vacId);
+        if (!vac) return;
+
+        const inferredCat = inferCategoryFromDepartmentSegment(vac.department, selectedCategory);
+        setQueue(prev => {
+          const next = prev.map(item =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  targetJobId: vac.id,
+                  targetJobTitle: vac.jobTitle,
+                  targetJobDepartment: vac.department,
+                  targetCategory: inferredCat,
+                  department: inferredCat,
+                }
+              : item
+          );
+          queueRef.current = next;
+          return next;
+        });
+        return;
+      }
+
       if (!targetKey.startsWith('cat_')) return;
       const catId = targetKey.replace('cat_', '') as CandidateCategory;
-      const meta = CATEGORIES_CONFIG.find(c => c.id === catId);
-      const targetJobTitle = meta ? (isAr ? meta.titleAr : meta.titleEn) : 'Department';
+      const targetJobTitle = getDepartmentDisplayTitle(catId, isAr ? 'ar' : 'en');
 
       setQueue(prev => {
         const next = prev.map(item =>
@@ -576,7 +727,7 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return next;
       });
     },
-    [isAr]
+    [isAr, vacancies, selectedCategory, getDepartmentDisplayTitle]
   );
 
   const processQueueItem = useCallback(
@@ -1389,6 +1540,131 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [isAr, saveCandidate]
   );
 
+  // Scans Cloudflare R2 strictly under `hr/cvs/` and restores any unextracted CV files
+  // back into the local Upload Queue by comparing against in-memory candidates (0 Firestore reads/writes).
+  const syncUnextractedFromR2 = useCallback(async () => {
+    if (syncingR2LockRef.current) {
+      return { scanned: 0, recovered: 0, alreadyRegistered: 0, truncated: false };
+    }
+    syncingR2LockRef.current = true;
+    setIsSyncingFromR2(true);
+    setUploadNotice(null);
+
+    try {
+      const listing = await listCvFilesInR2();
+      const registeredKeys = new Set<string>();
+
+      for (const rec of allRecordsRef.current) {
+        for (const k of normalizeKnownR2Keys(rec)) {
+          registeredKeys.add(k);
+        }
+      }
+
+      const existingQueueKeys = new Set<string>();
+      for (const q of queueRef.current) {
+        if (q.r2Key) existingQueueKeys.add(q.r2Key);
+      }
+
+      const recoveredItems: UploadQueueItem[] = [];
+      let alreadyRegistered = 0;
+
+      for (const entry of listing.files) {
+        if (registeredKeys.has(entry.key)) {
+          alreadyRegistered++;
+          continue;
+        }
+        if (existingQueueKeys.has(entry.key)) {
+          continue;
+        }
+
+        let fileUrl: string;
+        try {
+          fileUrl = buildR2ApiUrl(entry.key);
+        } catch {
+          continue;
+        }
+
+        const matchedDept = allDepartments.find(
+          d =>
+            d.id.toLowerCase() === (entry.department || '').trim().toLowerCase() ||
+            d.titleAr.trim() === (entry.department || '').trim() ||
+            d.titleEn.trim().toLowerCase() === (entry.department || '').trim().toLowerCase()
+        );
+        const inferredCategory = matchedDept
+          ? matchedDept.id
+          : inferCategoryFromDepartmentSegment(entry.department, selectedCategory);
+        const inferredDeptTitle = getDepartmentDisplayTitle(inferredCategory, isAr ? 'ar' : 'en');
+        const mimeType = inferMimeTypeFromFileName(entry.fileName, entry.contentType);
+        const uniqueId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? `r2-${crypto.randomUUID()}`
+            : `r2-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+        recoveredItems.push({
+          id: uniqueId,
+          candidateId: uniqueId,
+          fileName: entry.fileName,
+          fileSize: entry.size,
+          mimeType,
+          totalChunks: 0,
+          r2Key: entry.key,
+          fileUrl,
+          fileType: mimeType,
+          department: entry.department || inferredCategory,
+          cloudStatus: 'saved',
+          status: 'queued',
+          progress: 0,
+          createdAt: entry.uploadedAt || new Date().toISOString(),
+          targetJobId: null,
+          targetJobTitle: inferredDeptTitle,
+          targetJobDepartment: inferredDeptTitle,
+          targetCategory: inferredCategory,
+        });
+        existingQueueKeys.add(entry.key);
+      }
+
+      if (recoveredItems.length > 0) {
+        setQueue(prev => {
+          const prevKeys = new Set(prev.map(q => q.r2Key).filter(Boolean) as string[]);
+          const fresh = recoveredItems.filter(item => !item.r2Key || !prevKeys.has(item.r2Key));
+          const next = [...prev, ...fresh];
+          queueRef.current = next;
+          return next;
+        });
+
+        setUploadNotice(
+          isAr
+            ? `تم فحص ${listing.count} ملف في Cloudflare R2 واسترجاع ${recoveredItems.length} سيرة ذاتية غير مسجلة إلى قائمة الانتظار. اضغط «استخراج البيانات» عند توفر الحصة.`
+            : `Scanned ${listing.count} file(s) in Cloudflare R2 and restored ${recoveredItems.length} unextracted CV(s) to the queue. Click Extract when quota is available.`
+        );
+      } else {
+        setUploadNotice(
+          isAr
+            ? `تم فحص ${listing.count} ملف في مسار hr/cvs/ — جميع الملفات مسجّلة بالفعل في قاعدة المرشحين أو موجودة حالياً في قائمة الانتظار.`
+            : `Scanned ${listing.count} file(s) in hr/cvs/ — all files are already registered in Candidate Database or present in the queue.`
+        );
+      }
+
+      return {
+        scanned: listing.count,
+        recovered: recoveredItems.length,
+        alreadyRegistered,
+        truncated: listing.truncated,
+      };
+    } catch (err: any) {
+      const msg =
+        err?.message ||
+        (isAr
+          ? 'تعذر فحص الملفات غير المستخرجة من Cloudflare R2.'
+          : 'Failed to scan unextracted files from Cloudflare R2.');
+      setUploadNotice(msg);
+      return { scanned: 0, recovered: 0, alreadyRegistered: 0, truncated: false };
+    } finally {
+      syncingR2LockRef.current = false;
+      setIsSyncingFromR2(false);
+    }
+  }, [isAr, selectedCategory]);
+
   const stats = useMemo(() => {
     let savingToCloudCount = 0;
     let savedInCloudPendingCount = 0;
@@ -1434,12 +1710,18 @@ export const UploadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         queue,
         isSavingToCloud,
         isProcessingQueue,
+        isSyncingFromR2,
         selectedCategory,
         setSelectedCategory,
+        selectedSubSpecialization,
+        setSelectedSubSpecialization,
+        selectedVacancyId,
+        setSelectedVacancyId,
         uploadNotice,
         clearUploadNotice,
         ...stats,
         addFilesToQueue,
+        syncUnextractedFromR2,
         applyCurrentTargetToAllPending,
         updateItemTarget,
         processQueueItem,

@@ -174,6 +174,37 @@ export const CATEGORIES_CONFIG: CategoryMeta[] = [
   },
 ];
 
+export interface SubSpecialization {
+  id: 'civil' | 'architectural' | 'electrical' | 'mechanical';
+  titleAr: string;
+  titleEn: string;
+}
+
+const ENGINEERING_SUB_SPECIALIZATIONS: SubSpecialization[] = [
+  { id: 'civil', titleAr: 'مدني', titleEn: 'Civil' },
+  { id: 'architectural', titleAr: 'معماري', titleEn: 'Architectural' },
+  { id: 'electrical', titleAr: 'كهرباء', titleEn: 'Electrical' },
+  { id: 'mechanical', titleAr: 'ميكانيكا', titleEn: 'Mechanical' },
+];
+
+export const DEPARTMENT_SUB_SPECIALIZATIONS: Partial<Record<CandidateCategory, SubSpecialization[]>> = {
+  technical_office: ENGINEERING_SUB_SPECIALIZATIONS,
+  site_engineer: ENGINEERING_SUB_SPECIALIZATIONS,
+};
+
+export function getSubSpecializationLabel(
+  catId: CandidateCategory,
+  subId: string | null | undefined,
+  lang: Language
+): string | null {
+  if (!subId) return null;
+  const list = DEPARTMENT_SUB_SPECIALIZATIONS[catId];
+  if (!list) return null;
+  const found = list.find(s => s.id === subId);
+  if (!found) return null;
+  return lang === 'ar' ? found.titleAr : found.titleEn;
+}
+
 export function getCategoryTitle(catId: CandidateCategory, lang: Language): string {
   const meta = CATEGORIES_CONFIG.find(c => c.id === catId);
   if (!meta) return catId;

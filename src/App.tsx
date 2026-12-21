@@ -3,12 +3,14 @@ import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { RecruitmentProvider, useRecruitment } from './context/RecruitmentContext';
+import { DepartmentsProvider } from './context/DepartmentsContext';
 import { UploadProvider } from './context/UploadContext';
 import { EvaluationProvider } from './context/EvaluationContext';
 import { Header } from './components/layout/Header';
 import { Sidebar, ActiveTab } from './components/layout/Sidebar';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { UploadCenterView } from './components/upload/UploadCenterView';
+import { DepartmentsView } from './components/departments/DepartmentsView';
 import { CandidatesView } from './components/candidates/CandidatesView';
 import { PipelineView } from './components/pipeline/PipelineView';
 import { VacanciesView } from './components/vacancies/VacanciesView';
@@ -163,6 +165,8 @@ const MainContent: React.FC = () => {
               />
             )}
 
+            {activeTab === 'departments' && <DepartmentsView />}
+
             {activeTab === 'matching' && (
               <MatchingView initialCandidate={matchingCandidate} />
             )}
@@ -200,11 +204,13 @@ export default function App() {
       <LanguageProvider>
         <AuthProvider>
           <RecruitmentProvider>
-            <UploadProvider>
-              <EvaluationProvider>
-                <MainContent />
-              </EvaluationProvider>
-            </UploadProvider>
+            <DepartmentsProvider>
+              <UploadProvider>
+                <EvaluationProvider>
+                  <MainContent />
+                </EvaluationProvider>
+              </UploadProvider>
+            </DepartmentsProvider>
           </RecruitmentProvider>
         </AuthProvider>
       </LanguageProvider>

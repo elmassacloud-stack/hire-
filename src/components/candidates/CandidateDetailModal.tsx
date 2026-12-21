@@ -571,63 +571,6 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportCandidatePdf}
-              disabled={isExportingPdf || isExportingArabicTablePdf}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white shadow-xs border border-rose-400/30"
-              title={language === 'ar' ? 'خيار 1: إصدار بطاقة المرشح بصيغة PDF (صفحة A4 عمودية)' : 'Option 1: Export candidate dossier PDF (A4 Portrait)'}
-            >
-              {isExportingPdf ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-              ) : (
-                <FileDown className="w-3.5 h-3.5 text-white" />
-              )}
-              <span>
-                {isExportingPdf
-                  ? language === 'ar'
-                    ? 'جارٍ الإصدار...'
-                    : 'Generating...'
-                  : language === 'ar'
-                  ? 'إصدار PDF (بطاقة)'
-                  : 'PDF Card'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCandidateArabicTablePdf}
-              disabled={isExportingArabicTablePdf || isExportingPdf}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white shadow-xs border border-sky-400/30"
-              title={language === 'ar' ? 'خيار 2: تحليل السيرة الذاتية بجدول عربي شامل PDF (صفحة A4 أفقية)' : 'Option 2: Export Arabic Table CV Analysis PDF (A4 Landscape)'}
-            >
-              {isExportingArabicTablePdf ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-              ) : (
-                <Table2 className="w-3.5 h-3.5 text-white" />
-              )}
-              <span>
-                {isExportingArabicTablePdf
-                  ? language === 'ar'
-                    ? 'جارٍ الإصدار...'
-                    : 'Generating...'
-                  : language === 'ar'
-                  ? 'تحليل عربي PDF (جدول)'
-                  : 'Arabic Table PDF'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCandidateExcel}
-              disabled={isExportingExcel}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs border border-emerald-400/30"
-              title={language === 'ar' ? 'تصدير بيانات المرشح إلى ملف Excel (.xlsx)' : 'Export candidate to Excel (.xlsx)'}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-white" />
-              <span>{language === 'ar' ? 'تصدير إكسيل' : 'Export Excel'}</span>
-            </button>
-
             {canEditCandidates && (
               <button
                 onClick={() => setIsEditing(!isEditing)}
@@ -1500,26 +1443,6 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
 
             <button
               type="button"
-              onClick={handleDownloadOriginalCV}
-              disabled={isLoadingDownloadCv || isLoadingViewCv}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-200 border border-slate-300/60 dark:border-slate-700 text-xs font-semibold transition-colors"
-            >
-              {isLoadingDownloadCv ? (
-                <Loader2 className="w-4 h-4 animate-spin text-slate-700 dark:text-slate-300" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              <span>
-                {isLoadingDownloadCv
-                  ? language === 'ar'
-                    ? 'جارٍ التجهيز...'
-                    : 'Preparing...'
-                  : t.candidates.downloadCV}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={handleExportCandidatePdf}
               disabled={isExportingPdf || isExportingArabicTablePdf}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors"
@@ -1590,30 +1513,6 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                     ? 'تحليل أسئلة المقابلة PDF'
                     : 'Interview Analysis PDF'}
                 </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleExportCandidateExcel}
-              disabled={isExportingExcel}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors"
-              title={language === 'ar' ? 'تصدير تقرير المرشح إلى ملف إكسيل (.xlsx)' : 'Export Candidate to Excel'}
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-100" />
-              <span>{language === 'ar' ? 'تصدير إكسيل' : 'Export Excel'}</span>
-            </button>
-
-            {onOpenMatchModal && (
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenMatchModal(candidate);
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-semibold shadow-xs transition-colors"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{t.candidates.matchJob}</span>
               </button>
             )}
 
@@ -1689,12 +1588,6 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
               </button>
             )}
 
-            <button
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-white dark:bg-[#131F35] border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors"
-            >
-              {t.common.close}
-            </button>
           </div>
         </div>
 

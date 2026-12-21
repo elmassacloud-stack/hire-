@@ -398,6 +398,44 @@ service cloud.firestore {
         && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2000));
     }
 
+    function isValidDepartmentConfig(data, deptId) {
+      return data.keys().hasAll([
+          'deptId', 'titleAr', 'isBuiltInOverride',
+          'subDepartments', 'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'deptId', 'titleAr', 'titleEn', 'descriptionAr',
+          'isBuiltInOverride', 'sortOrder', 'subDepartments',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.deptId is string
+        && data.deptId == deptId
+        && data.deptId.size() >= 1
+        && data.deptId.size() <= 50
+        && data.titleAr is string
+        && data.titleAr.size() >= 1
+        && data.titleAr.size() <= 100
+        && data.isBuiltInOverride is bool
+        && data.subDepartments is list
+        && data.subDepartments.size() <= 40
+        && (data.subDepartments.size() == 0 || (
+          data.subDepartments[0] is map
+          && data.subDepartments[0].keys().hasAll(['id', 'titleAr'])
+          && data.subDepartments[0].id is string
+          && data.subDepartments[0].titleAr is string
+        ))
+        && data.createdAt is string
+        && data.createdAt.size() <= 50
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 50
+        && data.updatedBy is string
+        && data.updatedBy.size() <= 150
+        && (!('id' in data) || (data.id is string && data.id == deptId && data.id.size() <= 50))
+        && (!('titleEn' in data) || data.titleEn == null || (data.titleEn is string && data.titleEn.size() <= 100))
+        && (!('descriptionAr' in data) || data.descriptionAr == null || (data.descriptionAr is string && data.descriptionAr.size() <= 500))
+        && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000));
+    }
+
     // -------------------------------------------------------------
     // 1. Authorized Emails Allowlist (Admin-Managed Only)
     // -------------------------------------------------------------
@@ -666,6 +704,29 @@ service cloud.firestore {
         && (isRecruiter() || isHiringManager());
 
       allow delete: if isSignedIn() && isValidId(evalId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // 10. Custom Departments & Sub-Departments Configuration
+    // -------------------------------------------------------------
+    match /departments/{deptId} {
+      allow get: if isSignedIn() && isValidId(deptId) && isAuthorizedUser();
+      allow list: if isSignedIn() && isAuthorizedUser();
+
+      allow create: if isSignedIn()
+        && isValidId(deptId)
+        && isValidDepartmentConfig(incoming(), deptId)
+        && isRecruiter();
+
+      allow update: if isSignedIn()
+        && isValidId(deptId)
+        && isValidDepartmentConfig(incoming(), deptId)
+        && incoming().deptId == existing().deptId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isBuiltInOverride == existing().isBuiltInOverride
+        && isRecruiter();
+
+      allow delete: if isSignedIn() && isValidId(deptId) && isAdmin();
     }
   }
 }

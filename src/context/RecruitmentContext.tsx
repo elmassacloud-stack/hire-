@@ -7,6 +7,7 @@ import {
   deleteCandidateFromFirestore,
   fetchJobVacancies,
   saveJobVacancyToFirestore,
+  deleteJobVacancyFromFirestore,
   fetchCandidateMatches,
   saveCandidateMatchToFirestore,
   fetchAuditLogs,
@@ -166,6 +167,7 @@ interface RecruitmentContextType {
   
   // Vacancy Operations
   saveVacancy: (vacancy: JobVacancy) => Promise<void>;
+  deleteVacancy: (jobId: string) => Promise<void>;
   
   // Matching Operations
   evaluateMatch: (candidateId: string, vacancyId: string) => Promise<CandidateMatch>;
@@ -940,6 +942,11 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   };
 
+  const deleteVacancy = async (jobId: string) => {
+    await deleteJobVacancyFromFirestore(jobId);
+    setVacancies(prev => prev.filter(v => v.id !== jobId && v.jobId !== jobId));
+  };
+
   const evaluateMatch = async (candidateId: string, vacancyId: string): Promise<CandidateMatch> => {
     const cand = candidates.find(c => c.id === candidateId);
     const vac = vacancies.find(v => v.id === vacancyId);
@@ -1024,6 +1031,7 @@ export const RecruitmentProvider: React.FC<{ children: React.ReactNode }> = ({ c
         updateCandidateStatus,
         reclassifyCandidate,
         saveVacancy,
+        deleteVacancy,
         evaluateMatch,
         getMatchScoreForCandidate,
       }}

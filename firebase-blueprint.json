@@ -227,6 +227,25 @@
         "updatedBy": { "type": "string", "maxLength": 150 }
       },
       "required": ["evaluationId", "employeeId", "employeeCode", "employeeName", "department", "month", "criteriaScores", "totalScore", "evaluatedWeightPercent", "gradeAr", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "DepartmentConfig": {
+      "title": "DepartmentConfig",
+      "description": "Custom main department or sub-departments configuration synchronized across CV upload routing and candidate organization",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 50, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deptId": { "type": "string", "maxLength": 50, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleAr": { "type": "string", "maxLength": 100 },
+        "titleEn": { "type": "string", "maxLength": 100 },
+        "descriptionAr": { "type": "string", "maxLength": 500 },
+        "isBuiltInOverride": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "subDepartments": { "type": "array", "maxItems": 40 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 50 },
+        "updatedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["deptId", "titleAr", "isBuiltInOverride", "subDepartments", "createdAt", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -269,6 +288,10 @@
     "/monthlyEvaluations/{evaluationId}": {
       "schema": { "$ref": "#/entities/MonthlyEvaluation" },
       "description": "Monthly employee evaluation records merged from separate Excel/CSV sheets"
+    },
+    "/departments/{deptId}": {
+      "schema": { "$ref": "#/entities/DepartmentConfig" },
+      "description": "Custom main departments and sub-departments managed from the Departments tab"
     }
   }
 }

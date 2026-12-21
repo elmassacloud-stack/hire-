@@ -4,6 +4,7 @@ import { useRecruitment } from '../../context/RecruitmentContext';
 import { useUpload } from '../../context/UploadContext';
 import { useAuth } from '../../context/AuthContext';
 import { useEvaluation } from '../../context/EvaluationContext';
+import { useDepartments } from '../../context/DepartmentsContext';
 import {
   LayoutDashboard,
   UploadCloud,
@@ -16,6 +17,7 @@ import {
   UserCog,
   X,
   Award,
+  FolderTree,
 } from 'lucide-react';
 import almasaSquareLogo from '../../assets/images/almasa_square_icon_1796899592236.jpg';
 
@@ -25,6 +27,7 @@ export type ActiveTab =
   | 'candidates'
   | 'pipeline'
   | 'vacancies'
+  | 'departments'
   | 'matching'
   | 'evaluations'
   | 'exports'
@@ -55,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } = useUpload();
   const { isAdmin } = useAuth();
   const { employees } = useEvaluation();
+  const { allDepartments } = useDepartments();
 
   const isAr = language === 'ar';
 
@@ -95,6 +99,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: t.nav?.vacancies || (isAr ? 'الوظائف الشاغرة' : 'Job Vacancies'),
       icon: Briefcase,
       badge: vacancies.length.toString(),
+    },
+    {
+      id: 'departments' as ActiveTab,
+      label: isAr ? 'الأقسام والتخصصات' : 'Departments',
+      icon: FolderTree,
+      badge: allDepartments.length.toString(),
     },
     {
       id: 'matching' as ActiveTab,

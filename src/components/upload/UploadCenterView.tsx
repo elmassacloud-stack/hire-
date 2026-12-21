@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useRecruitment } from '../../context/RecruitmentContext';
+import { useDepartments } from '../../context/DepartmentsContext';
 import { useUpload } from '../../context/UploadContext';
 import {
   UploadCloud,
@@ -22,7 +23,6 @@ import {
   Loader2,
 } from 'lucide-react';
 import { CandidateCategory, JobVacancy } from '../../types';
-import { CATEGORIES_CONFIG } from '../../utils/categoryClassifier';
 import { getDuplicateReasonLabel } from '../../utils/duplicateDetector';
 
 export function mapVacancyToCategory(v: JobVacancy): CandidateCategory {
@@ -85,13 +85,19 @@ export function mapVacancyToCategory(v: JobVacancy): CandidateCategory {
 
 export const UploadCenterView: React.FC = () => {
   const { t, language } = useLanguage();
-  const { candidates } = useRecruitment();
+  const { candidates, vacancies } = useRecruitment();
+  const { allDepartments, getSubDepartments } = useDepartments();
   const {
     queue,
     isSavingToCloud,
     isProcessingQueue,
+    isSyncingFromR2,
     selectedCategory,
     setSelectedCategory,
+    selectedSubSpecialization,
+    setSelectedSubSpecialization,
+    selectedVacancyId,
+    setSelectedVacancyId,
     uploadNotice,
     clearUploadNotice,
     savingToCloudCount,
@@ -103,6 +109,7 @@ export const UploadCenterView: React.FC = () => {
     failedCount,
     unextractedInQueueCount,
     addFilesToQueue,
+    syncUnextractedFromR2,
     applyCurrentTargetToAllPending,
     updateItemTarget,
     processQueueItem,
@@ -119,7 +126,36 @@ export const UploadCenterView: React.FC = () => {
   const isAr = language === 'ar';
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [confirmClearPending, setConfirmClearPending] = useState<boolean>(false);
+  const [expandedSubCategory, setExpandedSubCategory] = useState<CandidateCategory | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeCustomVacancies = vacancies.filter(v => v.vacancyStatus === 'active');
+  const selectedVacancy = selectedVacancyId
+    ? vacancies.find(v => v.id === selectedVacancyId || v.jobId === selectedVacancyId) || null
+    : null;
+
+  const activeSubOptions = expandedSubCategory ? getSubDepartments(expandedSubCategory) : [];
+  const currentDeptObj = allDepartments.find(d => d.id === selectedCategory);
+  const currentDeptSubs = getSubDepartments(selectedCategory);
+  const activeSubObj =
+    !selectedVacancy && selectedSubSpecialization
+      ? currentDeptSubs.find(s => s.id === selectedSubSpecialization)
+      : undefined;
+  const activeSubLabel = activeSubObj
+    ? isAr
+      ? activeSubObj.titleAr
+      : activeSubObj.titleEn || activeSubObj.titleAr
+    : null;
+  const activeTargetDisplay = selectedVacancy
+    ? selectedVacancy.jobTitle
+    : (() => {
+        const baseLabel = currentDeptObj
+          ? isAr
+            ? currentDeptObj.titleAr
+            : currentDeptObj.titleEn
+          : selectedCategory;
+        return activeSubLabel ? `${baseLabel} · ${activeSubLabel}` : baseLabel;
+      })();
 
   const totalUploadedCount = candidates.length + unextractedInQueueCount;
   const hasActionableItems = queue.some(q => q.status === 'queued' || q.status === 'failed');
@@ -165,10 +201,38 @@ export const UploadCenterView: React.FC = () => {
             </div>
           </div>
 
-          <div className="text-xs text-slate-500 dark:text-slate-400 max-w-sm md:text-end leading-relaxed">
-            {isAr
-              ? 'يُحفظ كل ملف فوراً في Cloudflare R2 عند اختياره'
-              : 'Every file is saved immediately to Cloudflare R2 upon selection.'}
+          <div className="flex flex-col items-start md:items-end gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={isSyncingFromR2 || isProcessingQueue}
+              onClick={() => void syncUnextractedFromR2()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-sky-200 dark:border-sky-500/40 bg-sky-50/90 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 disabled:opacity-60 disabled:cursor-not-allowed text-[#0F2942] dark:text-sky-200 text-xs font-bold transition-all shadow-2xs whitespace-nowrap"
+              title={
+                isAr
+                  ? 'يفحص مسار hr/cvs/ في Cloudflare R2 ويعيد أي ملف غير مسجل في قاعدة المرشحين إلى قائمة الانتظار'
+                  : 'Scans hr/cvs/ in Cloudflare R2 and restores any unregistered CV back to the queue'
+              }
+            >
+              {isSyncingFromR2 ? (
+                <Loader2 className="w-4 h-4 animate-spin text-sky-600 dark:text-sky-300" />
+              ) : (
+                <Cloud className="w-4 h-4 text-sky-600 dark:text-sky-300" />
+              )}
+              <span>
+                {isSyncingFromR2
+                  ? isAr
+                    ? 'جارٍ فحص Cloudflare R2...'
+                    : 'Scanning Cloudflare R2...'
+                  : isAr
+                  ? 'فحص واسترجاع الملفات غير المستخرجة من R2'
+                  : 'Scan & Recover Unextracted CVs from R2'}
+              </span>
+            </button>
+            <div className="text-xs text-slate-500 dark:text-slate-400 max-w-sm md:text-end leading-relaxed">
+              {isAr
+                ? 'يُحفظ كل ملف فوراً في Cloudflare R2 عند اختياره'
+                : 'Every file is saved immediately to Cloudflare R2 upon selection.'}
+            </div>
           </div>
         </div>
       </div>
@@ -210,23 +274,45 @@ export const UploadCenterView: React.FC = () => {
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-[#0D1627] border border-slate-200/80 dark:border-slate-700 rounded-xl text-xs font-bold text-[#0F2942] dark:text-sky-300 self-start sm:self-center">
             <FolderKanban className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span>قسم / تخصص محدد</span>
+            <span className="truncate max-w-[200px]">
+              {activeSubLabel
+                ? activeTargetDisplay
+                : selectedVacancy
+                ? selectedVacancy.jobTitle
+                : isAr
+                ? 'قسم / تخصص محدد'
+                : 'Selected Dept'}
+            </span>
           </div>
         </div>
 
         {/* Select Category/Department Directly */}
         <div className="space-y-3 animate-in fade-in">
           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-            اختر القسم والتخصص الهندسي المطلوب توجيه السير الذاتية إليه:
+            {isAr
+              ? 'اختر القسم والتخصص الهندسي المطلوب توجيه السير الذاتية إليه:'
+              : 'Choose the department or specialization to route uploaded CVs:'}
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-            {CATEGORIES_CONFIG.map(cat => {
-              const isSelected = selectedCategory === cat.id;
+            {allDepartments.map(cat => {
+              const isSelected = !selectedVacancyId && selectedCategory === cat.id;
               return (
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setSelectedCategory(cat.id)}
+                  onClick={() => {
+                    setSelectedVacancyId(null);
+                    setSelectedCategory(cat.id);
+                    if (selectedCategory !== cat.id) {
+                      setSelectedSubSpecialization(null);
+                    }
+                    if (cat.subDepartments.length > 0) {
+                      setExpandedSubCategory(cat.id);
+                    } else {
+                      setExpandedSubCategory(null);
+                      setSelectedSubSpecialization(null);
+                    }
+                  }}
                   className={`p-3 rounded-xl border text-xs text-right font-medium transition-all flex flex-col justify-between ${
                     isSelected
                       ? 'border-[#0F2942] dark:border-sky-400 bg-[#0F2942]/5 dark:bg-sky-500/15 text-[#0F2942] dark:text-white font-bold ring-1 ring-[#0F2942] dark:ring-sky-400/50 shadow-2xs'
@@ -242,6 +328,48 @@ export const UploadCenterView: React.FC = () => {
             })}
           </div>
 
+          {/* Sub-Specializations Chips/Pills (shown ONLY when clicking a main department with sub-departments) */}
+          {expandedSubCategory &&
+            !selectedVacancyId &&
+            selectedCategory === expandedSubCategory &&
+            activeSubOptions.length > 0 && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2 animate-in fade-in duration-200">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 me-1">
+                  {isAr ? 'التخصص الفرعي:' : 'Specialization:'}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubSpecialization(null)}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all ${
+                    selectedSubSpecialization === null
+                      ? 'bg-[#0F2942] dark:bg-sky-500 text-white border-[#0F2942] dark:border-sky-500 shadow-2xs'
+                      : 'bg-white dark:bg-[#0D1627] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0F2942]/50 dark:hover:border-sky-400/50 hover:text-[#0F2942] dark:hover:text-white'
+                  }`}
+                >
+                  {isAr ? 'عام / بدون تحديد' : 'General / Unspecified'}
+                </button>
+
+                {activeSubOptions.map(sub => {
+                  const isSubSelected = selectedSubSpecialization === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setSelectedSubSpecialization(sub.id)}
+                      className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all ${
+                        isSubSelected
+                          ? 'bg-[#0F2942] dark:bg-sky-500 text-white border-[#0F2942] dark:border-sky-500 shadow-2xs'
+                          : 'bg-white dark:bg-[#0D1627] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0F2942]/50 dark:hover:border-sky-400/50 hover:text-[#0F2942] dark:hover:text-white'
+                      }`}
+                    >
+                      {isAr ? sub.titleAr : sub.titleEn || sub.titleAr}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
           {queuedCount > 0 && (
             <button
               type="button"
@@ -249,7 +377,11 @@ export const UploadCenterView: React.FC = () => {
               className="text-xs text-blue-600 dark:text-sky-400 font-semibold hover:underline flex items-center gap-1"
             >
               <ArrowRight className="w-3 h-3" />
-              <span>تطبيق هذا القسم على جميع الملفات بالانتظار ({queuedCount} ملف)</span>
+              <span>
+                {isAr
+                  ? `تطبيق «${activeTargetDisplay}» على جميع الملفات بالانتظار (${queuedCount} ملف)`
+                  : `Apply "${activeTargetDisplay}" to all queued files (${queuedCount})`}
+              </span>
             </button>
           )}
         </div>
@@ -299,8 +431,9 @@ export const UploadCenterView: React.FC = () => {
         </h3>
         <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
           <span className="text-amber-800 dark:text-amber-300 font-semibold">
-            سيتم حفظ الملفات فوراً في Cloudflare R2 تحت قسم: «
-            {CATEGORIES_CONFIG.find(c => c.id === selectedCategory)?.titleAr}»
+            {isAr
+              ? `سيتم حفظ الملفات فوراً في Cloudflare R2 تحت: «${activeTargetDisplay}»`
+              : `Files will be saved immediately to Cloudflare R2 under: "${activeTargetDisplay}"`}
           </span>
         </p>
 
@@ -402,7 +535,9 @@ export const UploadCenterView: React.FC = () => {
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
             {queue.map(item => {
-              const currentItemKey = `cat_${item.targetCategory || selectedCategory}`;
+              const currentItemKey = item.targetJobId
+                ? `vac_${item.targetJobId}`
+                : `cat_${item.targetCategory || selectedCategory}`;
               const isDuplicate = item.status === 'duplicate_pending' && Boolean(item.duplicateInfo);
               const dup = item.duplicateInfo;
               const isHighConfDup = dup?.confidence === 'high';
@@ -526,11 +661,22 @@ export const UploadCenterView: React.FC = () => {
                           onChange={e => void updateItemTarget(item.id, e.target.value)}
                           className="text-xs p-1.5 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#131F35] text-slate-800 dark:text-slate-200 font-semibold focus:outline-none focus:ring-1 focus:ring-[#0F2942] dark:focus:ring-sky-400 max-w-[200px] truncate"
                         >
-                          {CATEGORIES_CONFIG.map(cat => (
-                            <option key={cat.id} value={`cat_${cat.id}`}>
-                              {cat.titleAr}
-                            </option>
-                          ))}
+                          <optgroup label={isAr ? 'الأقسام الرئيسية' : 'Departments'}>
+                            {allDepartments.map(cat => (
+                              <option key={cat.id} value={`cat_${cat.id}`}>
+                                {cat.titleAr}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {activeCustomVacancies.length > 0 && (
+                            <optgroup label={isAr ? 'الوظائف المضافة' : 'Custom Jobs'}>
+                              {activeCustomVacancies.map(vac => (
+                                <option key={vac.id} value={`vac_${vac.id}`}>
+                                  {vac.jobTitle}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </select>
                       </div>
                     )}

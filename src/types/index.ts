@@ -28,7 +28,7 @@ export interface AppUser {
   addedBy?: string;
 }
 
-export type CandidateCategory =
+export type BuiltInCandidateCategory =
   | 'technical_office'
   | 'site_engineer'
   | 'document_controller'
@@ -40,6 +40,28 @@ export type CandidateCategory =
   | 'administrative'
   | 'security_hse'
   | 'other';
+
+export type CandidateCategory = BuiltInCandidateCategory | (string & {});
+
+export interface SubDepartmentItem {
+  id: string;
+  titleAr: string;
+  titleEn?: string;
+}
+
+export interface DepartmentConfig {
+  id: string;
+  deptId: string;
+  titleAr: string;
+  titleEn?: string;
+  descriptionAr?: string;
+  isBuiltInOverride: boolean;
+  sortOrder?: number;
+  subDepartments: SubDepartmentItem[];
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
 
 export type RecruitmentStatus =
   | 'New Application'
